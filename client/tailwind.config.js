@@ -25,6 +25,8 @@ export default {
           950: '#1e1b4b',
         },
         accent: {
+          200: '#fecdd3',
+          400: '#fb7185',
           500: '#f43f5e', // Rose for accents/CTAs
           600: '#e11d48',
         },
@@ -33,6 +35,7 @@ export default {
           100: '#f1f5f9',
           200: '#e2e8f0',
           300: '#cbd5e1',
+          400: '#94a3b8',
           800: '#1e293b',
           900: '#0f172a',
         }
@@ -45,6 +48,8 @@ export default {
       animation: {
         'fade-in': 'fadeIn 0.5s ease-out',
         'slide-up': 'slideUp 0.5s ease-out',
+        'fade-in-up': 'slideUp 0.25s ease-out',
+        'scale-in': 'scaleIn 0.2s ease-out',
       },
       keyframes: {
         fadeIn: {
@@ -54,7 +59,11 @@ export default {
         slideUp: {
           '0%': { transform: 'translateY(20px)', opacity: '0' },
           '100%': { transform: 'translateY(0)', opacity: '1' },
-        }
+        },
+        scaleIn: {
+          '0%': { transform: 'scale(0.96)', opacity: '0' },
+          '100%': { transform: 'scale(1)', opacity: '1' },
+        },
       }
     },
   },

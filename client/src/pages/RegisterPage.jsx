@@ -1,11 +1,9 @@
 // client/src/pages/RegisterPage.jsx
 
 import React, { useState } from 'react';
-import axios from 'axios';
 import { useNavigate, Link } from 'react-router-dom';
-import setAuthToken from '../utils/setAuthToken';
-
-import { API_URL } from '../config';
+import api, { errorMessage } from '../utils/api';
+import { saveSession } from '../utils/session';
 
 function RegisterPage() {
   const [name, setName] = useState('');
@@ -15,6 +13,7 @@ function RegisterPage() {
   const [error, setError] = useState('');
 
   const [wantsToDrive, setWantsToDrive] = useState(false);
+  const [loading, setLoading] = useState(false);
 
   const navigate = useNavigate();
 
@@ -22,45 +21,25 @@ function RegisterPage() {
     e.preventDefault();
     setError('');
 
-    const emailRegex = /@(g\.bracu\.ac\.bd|bracu\.ac\.bd)$/;
-    if (!emailRegex.test(email)) {
+    const emailRegex = /@(g\.)?bracu\.ac\.bd$/i;
+    if (!emailRegex.test(email.trim())) {
       setError('Must use a valid BRACU email (@bracu.ac.bd or @g.bracu.ac.bd)');
       return;
     }
 
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters');
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters');
       return;
     }
 
+    setLoading(true);
     try {
-      const response = await axios.post(`${API_URL}/auth/register`, {
-        name,
-        email,
-        password,
-        phone, // Send phone
-      });
-
-      const { token, user } = response.data;
-
-      localStorage.setItem('token', token);
-      localStorage.setItem('user', JSON.stringify(user));
-      setAuthToken(token);
-      localStorage.setItem('activeMode', 'PASSENGER');
-
-      if (wantsToDrive) {
-        navigate('/become-rider');
-      } else {
-        navigate('/dashboard');
-      }
-
+      const { data } = await api.post('/auth/register', { name, email, password, phone });
+      saveSession(data, 'PASSENGER');
+      navigate(wantsToDrive ? '/become-rider' : '/dashboard');
     } catch (err) {
-      if (err.response && err.response.data) {
-        setError(err.response.data.message);
-      } else {
-        setError('Registration failed. Please try again.');
-      }
-      console.error(err);
+      setError(errorMessage(err, 'Registration failed. Please try again.'));
+      setLoading(false);
     }
   };
 
@@ -150,9 +129,10 @@ function RegisterPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
-              minLength="6"
+              minLength="8"
+              autoComplete="new-password"
               className="input-field"
-              placeholder="••••••••"
+              placeholder="At least 8 characters"
             />
           </div>
 
@@ -166,16 +146,17 @@ function RegisterPage() {
               className="h-5 w-5 text-brand-600 focus:ring-brand-500 border-gray-300 rounded cursor-pointer transition-colors"
             />
             <label htmlFor="wantsToDrive" className="ml-3 block text-sm font-medium text-gray-700 cursor-pointer select-none">
-              Register as a <span className="text-brand-600 font-bold">Rider</span> (Driver)
+              I also want to <span className="text-brand-600 font-bold">drive</span> (needs admin approval)
             </label>
           </div>
 
           <div className="pt-4">
             <button
               type="submit"
-              className="w-full btn-primary justify-center text-lg shadow-brand-500/25"
+              disabled={loading}
+              className="w-full btn-primary justify-center text-lg shadow-brand-500/25 disabled:opacity-60"
             >
-              Start Journey
+              {loading ? 'Creating account...' : 'Start Journey'}
             </button>
           </div>
         </form>

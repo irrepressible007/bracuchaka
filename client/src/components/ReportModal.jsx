@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import axios from 'axios';
-import { API_URL } from '../config';
+import api, { errorMessage } from '../utils/api';
 
 const ReportModal = ({ isOpen, onClose, reportedUser, rideId, onSuccess }) => {
     const [description, setDescription] = useState('');
@@ -20,23 +19,11 @@ const ReportModal = ({ isOpen, onClose, reportedUser, rideId, onSuccess }) => {
         setError('');
 
         try {
-            const token = localStorage.getItem('token');
-            await axios.post(
-                `${API_URL}/support`,
-                {
-                    description,
-                    reportedUserId: reportedUser?._id,
-                    rideId: rideId
-                },
-                {
-                    headers: { Authorization: `Bearer ${token}` }
-                }
-            );
+            await api.post('/support', { description, reportedUserId: reportedUser?._id, rideId });
             onSuccess();
             onClose();
         } catch (err) {
-            console.error(err);
-            setError(err.response?.data?.message || 'Failed to submit report');
+            setError(errorMessage(err, 'Failed to submit report'));
         } finally {
             setLoading(false);
         }
@@ -67,6 +54,7 @@ const ReportModal = ({ isOpen, onClose, reportedUser, rideId, onSuccess }) => {
                                             rows="4"
                                             className="input-field w-full border border-gray-300 rounded p-2"
                                             placeholder="What went wrong?"
+                                            maxLength={2000}
                                             value={description}
                                             onChange={(e) => setDescription(e.target.value)}
                                             required

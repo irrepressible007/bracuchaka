@@ -1,9 +1,10 @@
 
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import React, { useState } from 'react';
 import ReviewModal from '../components/ReviewModal';
 import ReportModal from '../components/ReportModal';
-import { API_URL } from '../config';
+import api, { errorMessage } from '../utils/api';
+import { useLive } from '../utils/live';
+import toast from '../utils/toast';
 
 const MyRidesPage = () => {
     const [bookings, setBookings] = useState([]);
@@ -18,71 +19,63 @@ const MyRidesPage = () => {
     const [isReportModalOpen, setIsReportModalOpen] = useState(false);
     const [reportBooking, setReportBooking] = useState(null);
 
-    const [toastMessage, setToastMessage] = useState('');
-
     const fetchBookings = async () => {
         try {
-            setLoading(true);
-            const token = localStorage.getItem('token');
+            const [bookingsRes, requestsRes] = await Promise.all([api.get('/bookings/my'), api.get('/rides/requests/my')]);
 
-            // Fetch Shared Ride Bookings
-            const bookingsRes = await axios.get(`${API_URL}/bookings/my`, {
-                headers: { Authorization: `Bearer ${token}` }
+            // Seats booked on shared rides
+            const normalizedBookings = bookingsRes.data.map((b) => {
+                const date = new Date(b.ride.departureTime);
+                const cancelled = b.status === 'CANCELLED' || b.ride.status === 'CANCELLED';
+                const over = b.ride.status === 'COMPLETED' || date < new Date();
+                return {
+                    _id: b._id,
+                    type: 'booking',
+                    date,
+                    displayDestination: b.ride.destination,
+                    displayStart: b.ride.departureLocation,
+                    driver: b.ride.driver,
+                    status: cancelled ? 'cancelled' : over ? 'completed' : 'confirmed',
+                    upcoming: !cancelled && !over,
+                    canCancel: !cancelled && !over,
+                    canReview: !cancelled && over && !b.reviewed && Boolean(b.ride.driver),
+                    reviewed: b.reviewed,
+                };
             });
 
-            // Fetch Instant Ride Requests
-            const requestsRes = await axios.get(`${API_URL}/rides/requests/my`, {
-                headers: { Authorization: `Bearer ${token}` }
-            });
-
-            // Normalize Data
-            const normalizedBookings = bookingsRes.data.map(b => ({
-                ...b,
-                type: 'booking',
-                date: new Date(b.ride.departureTime),
-                displayDestination: b.ride.destination,
-                displayStart: b.ride.departureLocation,
-                driverName: b.ride.driver.name,
-                driverId: b.ride.driver._id,
-                status: b.status,
-                canReview: b.ride.status === 'COMPLETED' || new Date(b.ride.departureTime) < new Date()
-            }));
-
-            const normalizedRequests = requestsRes.data.map(r => ({
+            // Rides requested on the spot
+            const normalizedRequests = requestsRes.data.map((r) => ({
                 _id: r._id,
                 type: 'request',
-                date: new Date(r.createdAt), // Use creation time effectively as ride time
+                date: new Date(r.createdAt),
                 displayDestination: r.destination,
                 displayStart: r.startLocation,
-                driverName: r.driver ? r.driver.name : 'Waiting for Driver',
-                driverId: r.driver ? r.driver._id : null,
+                driver: r.driver,
                 status: r.status,
-                canReview: r.status === 'completed',
-                ride: { // Mimic structure for existing components if needed, or handle in render
-                    driver: r.driver,
-                    _id: r._id // Use request ID as pseudo ride ID
-                }
+                upcoming: ['pending', 'accepted', 'in_progress'].includes(r.status),
+                canReview: r.status === 'completed' && !r.reviewed && Boolean(r.driver),
+                reviewed: r.reviewed,
             }));
 
-            // Merge and Sort by Date (Newest first)
-            const allRides = [...normalizedBookings, ...normalizedRequests].sort((a, b) => b.date - a.date);
-
-            setBookings(allRides);
+            setBookings([...normalizedBookings, ...normalizedRequests].sort((x, y) => y.date - x.date));
+            setError('');
         } catch (err) {
-            console.error(err);
-            setError('Failed to load your rides.');
+            setError(errorMessage(err, 'Failed to load your rides.'));
         } finally {
             setLoading(false);
         }
     };
 
-    useEffect(() => {
-        fetchBookings();
-    }, []);
+    useLive(['bookings_changed', 'ride_updated'], fetchBookings, 20000);
 
-    const showToast = (msg) => {
-        setToastMessage(msg);
-        setTimeout(() => setToastMessage(''), 3000);
+    const handleCancelBooking = async (item) => {
+        if (!window.confirm('Cancel your seat on this ride?')) return;
+        try {
+            toast((await api.put(`/bookings/${item._id}/cancel`)).data.message);
+            fetchBookings();
+        } catch (err) {
+            toast(errorMessage(err, 'Failed to cancel the booking.'), 'error');
+        }
     };
 
     // Review Handlers
@@ -92,7 +85,7 @@ const MyRidesPage = () => {
     };
 
     const handleReviewSuccess = () => {
-        showToast('Review submitted successfully!');
+        toast('Review submitted successfully!');
         fetchBookings();
     };
 
@@ -103,26 +96,20 @@ const MyRidesPage = () => {
     };
 
     const handleReportSuccess = () => {
-        showToast('Report submitted successfully. We will investigate.');
+        toast('Report submitted successfully. We will investigate.');
     };
 
     // Block Handler
     const handleBlock = async (driverId, driverName) => {
-        if (!window.confirm(`Are you sure you want to block ${driverName}? You won't be able to book rides with them again.`)) {
+        if (!window.confirm(`Are you sure you want to block ${driverName}? You will not be matched with each other again.`)) {
             return;
         }
 
         try {
-            const token = localStorage.getItem('token');
-            await axios.post(
-                `${API_URL}/support/block`,
-                { userIdToBlock: driverId },
-                { headers: { Authorization: `Bearer ${token}` } }
-            );
-            showToast(`Blocked ${driverName} successfully.`);
+            await api.post('/support/block', { userIdToBlock: driverId });
+            toast(`Blocked ${driverName}. You can undo this in My Profile.`);
         } catch (err) {
-            console.error(err);
-            showToast(err.response?.data?.message || 'Failed to block user');
+            toast(errorMessage(err, 'Failed to block user'), 'error');
         }
     };
 
@@ -130,16 +117,7 @@ const MyRidesPage = () => {
     const [activeTab, setActiveTab] = useState('upcoming');
 
     // Filter Logic
-    const filteredBookings = bookings.filter(ride => {
-        const isPast = new Date(ride.date) < new Date();
-        const isCompletedOrCancelled = ['completed', 'cancelled', 'rejected', 'COMPLETED', 'CANCELLED'].includes(ride.status);
-
-        if (activeTab === 'upcoming') {
-            return !isPast && !isCompletedOrCancelled;
-        } else {
-            return isPast || isCompletedOrCancelled;
-        }
-    });
+    const filteredBookings = bookings.filter((ride) => ride.upcoming === (activeTab === 'upcoming'));
 
     return (
         <div className="max-w-7xl mx-auto animate-fade-in pb-12">
@@ -173,14 +151,6 @@ const MyRidesPage = () => {
             </div>
 
 
-            {/* Toast Notification */}
-            {toastMessage && (
-                <div className="fixed top-24 right-5 animate-slide-up z-50 bg-gray-800 text-white px-6 py-3 rounded-lg shadow-lg font-medium flex items-center">
-                    <svg className="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
-                    {toastMessage}
-                </div>
-            )}
-
             {loading && (
                 <div className="flex justify-center py-12">
                     <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-brand-600"></div>
@@ -193,7 +163,7 @@ const MyRidesPage = () => {
                 </div>
             )}
 
-            {!loading && filteredBookings.length === 0 && (
+            {!loading && !error && filteredBookings.length === 0 && (
                 <div className="text-center py-24 bg-white rounded-xl border border-dashed border-gray-300">
                     <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-gray-50 mb-4">
                         <svg className="w-10 h-10 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
@@ -208,7 +178,6 @@ const MyRidesPage = () => {
             <div className="space-y-4">
                 {filteredBookings.map((item) => {
                     const departureDate = item.date;
-                    const isCompleted = item.canReview;
 
                     return (
                         <div key={item._id} className="bg-white rounded-xl shadow-sm border border-surface-200 p-6 flex flex-col md:flex-row items-center transition-all hover:shadow-md">
@@ -232,11 +201,11 @@ const MyRidesPage = () => {
                                     <h3 className="text-lg font-bold text-gray-900 font-heading">
                                         {item.displayDestination}
                                     </h3>
-                                    <span className={`inline-block px-3 py-1 rounded-full text-xs font-bold mt-2 md:mt-0 w-fit mx-auto md:mx-0 ${item.status === 'CONFIRMED' || item.status === 'completed' || item.status === 'accepted' ? 'bg-green-100 text-green-700' :
+                                    <span className={`inline-block capitalize px-3 py-1 rounded-full text-xs font-bold mt-2 md:mt-0 w-fit mx-auto md:mx-0 ${['confirmed', 'completed', 'accepted', 'in_progress'].includes(item.status) ? 'bg-green-100 text-green-700' :
                                         item.status === 'cancelled' ? 'bg-red-100 text-red-700' :
                                             'bg-yellow-100 text-yellow-700'
                                         }`}>
-                                        {item.status}
+                                        {item.status.replace('_', ' ')}
                                     </span>
                                 </div>
                                 <div className="text-gray-500 text-sm space-y-1">
@@ -246,10 +215,10 @@ const MyRidesPage = () => {
                                     </p>
                                     <p className="flex items-center justify-center md:justify-start">
                                         <span className="w-1.5 h-1.5 rounded-full bg-surface-400 mr-2"></span>
-                                        Driver: <span className="font-semibold text-gray-700 ml-1">{item.driverName}</span>
+                                        Driver: <span className="font-semibold text-gray-700 ml-1">{item.driver?.name || (item.upcoming ? 'Waiting for a driver' : 'No driver')}</span>
                                     </p>
                                     {/* Action Links */}
-                                    {item.driverId && (
+                                    {item.driver && (
                                         <div className="flex items-center justify-center md:justify-start gap-3 mt-3">
                                             <button
                                                 onClick={() => handleOpenReport(item)}
@@ -261,7 +230,7 @@ const MyRidesPage = () => {
                                                 Report Issue
                                             </button>
                                             <button
-                                                onClick={() => handleBlock(item.driverId, item.driverName)}
+                                                onClick={() => handleBlock(item.driver._id, item.driver.name)}
                                                 className="flex items-center px-3 py-1.5 text-xs font-medium text-gray-600 bg-gray-100 rounded-md hover:bg-gray-200 hover:text-gray-900 transition-colors"
                                             >
                                                 <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" className="w-3.5 h-3.5 mr-1.5">
@@ -276,7 +245,7 @@ const MyRidesPage = () => {
 
                             {/* Action Block */}
                             <div className="mt-6 md:mt-0 md:ml-6 flex items-center">
-                                {isCompleted && (
+                                {item.canReview && (
                                     <button
                                         onClick={() => handleOpenReview(item)}
                                         className="btn-outline px-6 py-2 text-sm border-brand-200 hover:bg-brand-50 hover:border-brand-300 text-brand-700"
@@ -287,10 +256,11 @@ const MyRidesPage = () => {
                                         </div>
                                     </button>
                                 )}
-                                {!isCompleted && item.status !== 'cancelled' && item.status !== 'rejected' && (
-                                    <span className="text-xs font-semibold text-gray-400 bg-gray-100 px-3 py-1 rounded-md">
-                                        Upcoming / Active
-                                    </span>
+                                {item.reviewed && <span className="text-xs font-semibold text-gray-600 bg-gray-100 px-3 py-1 rounded-md">Rated</span>}
+                                {item.canCancel && (
+                                    <button onClick={() => handleCancelBooking(item)} className="px-4 py-2 text-sm font-semibold text-red-700 border border-red-200 rounded-lg hover:bg-red-50 transition-colors">
+                                        Cancel Booking
+                                    </button>
                                 )}
                             </div>
                         </div>
@@ -301,6 +271,7 @@ const MyRidesPage = () => {
             {/* Reusable Modal for Reviews */}
             {selectedBooking && (
                 <ReviewModal
+                    key={selectedBooking._id}
                     isOpen={isModalOpen}
                     onClose={() => setIsModalOpen(false)}
                     booking={selectedBooking}
@@ -311,10 +282,11 @@ const MyRidesPage = () => {
             {/* Reusable Modal for Reporting */}
             {reportBooking && (
                 <ReportModal
+                    key={reportBooking._id}
                     isOpen={isReportModalOpen}
                     onClose={() => setIsReportModalOpen(false)}
-                    reportedUser={reportBooking.ride.driver}
-                    rideId={reportBooking.ride._id}
+                    reportedUser={reportBooking.driver}
+                    rideId={reportBooking._id}
                     onSuccess={handleReportSuccess}
                 />
             )}

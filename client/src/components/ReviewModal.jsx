@@ -1,8 +1,6 @@
 // client/src/components/ReviewModal.jsx
 import React, { useState } from 'react';
-import axios from 'axios';
-
-import { API_URL } from '../config';
+import api, { errorMessage } from '../utils/api';
 
 const StarRating = ({ rating, setRating, hoverRating, setHoverRating }) => {
     return (
@@ -14,7 +12,9 @@ const StarRating = ({ rating, setRating, hoverRating, setHoverRating }) => {
                     onClick={() => setRating(star)}
                     onMouseEnter={() => setHoverRating(star)}
                     onMouseLeave={() => setHoverRating(0)}
-                    className="focus:outline-none transition-transform hover:scale-110"
+                    aria-label={`${star} star${star > 1 ? 's' : ''}`}
+                    aria-pressed={star === rating}
+                    className="rounded focus-visible:ring-2 focus-visible:ring-brand-500 transition-transform hover:scale-110"
                 >
                     <svg
                         className={`w-8 h-8 ${star <= (hoverRating || rating)
@@ -51,32 +51,15 @@ const ReviewModal = ({ isOpen, onClose, booking, onSuccess }) => {
         setError('');
 
         try {
-            const token = localStorage.getItem('token');
-            const payload = {
+            await api.post('/reviews', {
                 rating,
-                comment
-            };
-
-            if (booking.type === 'booking' || booking.booking) {
-                payload.bookingId = booking._id; // Existing booking logic might pass object with _id being bookingId
-            } else if (booking.type === 'request') {
-                payload.rideRequestId = booking._id;
-            } else if (booking.ride) {
-                // Fallback for old structure if necessary, though MyRidesPage now normalizes
-                payload.bookingId = booking._id;
-            }
-
-            await axios.post(
-                `${API_URL}/reviews`,
-                payload,
-                {
-                    headers: { 'x-auth-token': token },
-                }
-            );
+                comment,
+                [booking.type === 'request' ? 'rideRequestId' : 'bookingId']: booking._id,
+            });
             onSuccess();
             onClose();
         } catch (err) {
-            setError(err.response?.data?.message || 'Failed to submit review');
+            setError(errorMessage(err, 'Failed to submit review'));
         } finally {
             setLoading(false);
         }
@@ -99,8 +82,8 @@ const ReviewModal = ({ isOpen, onClose, booking, onSuccess }) => {
                                     Rate your ride
                                 </h3>
                                 <div className="mt-2 text-sm text-gray-500 mb-6">
-                                    {booking.ride && booking.ride.driver ? (
-                                        <>How was your experience with <span className="font-semibold">{booking.ride.driver.name}</span>?</>
+                                    {booking.driver ? (
+                                        <>How was your experience with <span className="font-semibold">{booking.driver.name}</span>?</>
                                     ) : (
                                         <>How was your experience?</>
                                     )}
@@ -122,6 +105,7 @@ const ReviewModal = ({ isOpen, onClose, booking, onSuccess }) => {
                                             rows="3"
                                             className="input-field w-full border border-gray-300 rounded p-2"
                                             placeholder="Share your experience..."
+                                            maxLength={500}
                                             value={comment}
                                             onChange={(e) => setComment(e.target.value)}
                                         ></textarea>

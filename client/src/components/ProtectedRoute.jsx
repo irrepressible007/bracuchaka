@@ -1,62 +1,19 @@
 // client/src/components/ProtectedRoute.jsx
+// Decides which pages to show. This is only for convenience: the API checks
+// every permission again on its own.
 
 import React from 'react';
-import { Navigate, Outlet } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { useSession } from '../utils/session';
 
 const ProtectedRoute = ({ allowedRoles, allowedModes }) => {
-  const token = localStorage.getItem('token');
-  let user = null;
-  let activeMode = 'PASSENGER';
+  const { user, mode } = useSession();
+  const isAdminPage = useLocation().pathname.startsWith('/admin');
+  const loginPage = isAdminPage ? '/admin/login' : '/login';
 
-  try {
-    user = JSON.parse(localStorage.getItem('user'));
-
-    // Validate Active Mode
-    const storedMode = localStorage.getItem('activeMode');
-    if (storedMode === 'DRIVER') {
-      activeMode = 'DRIVER';
-    } else {
-      // Default / Fallback
-      activeMode = 'PASSENGER';
-      if (storedMode !== 'PASSENGER') {
-        localStorage.setItem('activeMode', 'PASSENGER');
-      }
-    }
-  } catch (e) {
-    console.error("ProtectedRoute: Invalid user data", e);
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
-    return <Navigate to="/login" replace />;
-  }
-
-  // 1. Check for a token
-  if (!token) {
-    if (window.location.pathname.startsWith('/admin')) {
-      return <Navigate to="/admin/login" replace />;
-    }
-    return <Navigate to="/login" replace />;
-  }
-
-  // 2. Check for base role (USER or ADMIN)
-  if (allowedRoles && !allowedRoles.includes(user.role)) {
-    // If base role (e.g., ADMIN) is not allowed, kick them out
-    return <Navigate to="/" replace />; // Go to home redirect
-  }
-
-  // 3. Security: STRICT Admin Check
-  const isAdminPath = window.location.pathname.startsWith('/admin');
-  if (isAdminPath && user.role !== 'ADMIN') {
-    // Redirect to Admin Login if they are not an admin
-    return <Navigate to="/admin/login" replace />;
-  }
-
-  // 4. Check for active mode (USER or RIDER)
-  if (allowedModes && !allowedModes.includes(activeMode)) {
-    // If active mode (e.g., RIDER) is not allowed, kick them out
-    return <Navigate to="/" replace />; // Go to home redirect
-  }
-
-  // 4. If all checks pass, show the page
+  if (!user) return <Navigate to={loginPage} replace />;
+  if (allowedRoles && !allowedRoles.includes(user.role)) return <Navigate to={isAdminPage ? loginPage : '/'} replace />;
+  if (allowedModes && !allowedModes.includes(mode)) return <Navigate to="/" replace />;
   return <Outlet />;
 };
 

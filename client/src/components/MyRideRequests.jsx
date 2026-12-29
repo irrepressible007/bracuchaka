@@ -1,70 +1,30 @@
 
 import React, { useState, useEffect } from 'react';
-import axios from 'axios';
-import { API_URL } from '../config';
+import api, { errorMessage } from '../utils/api';
+import toast from '../utils/toast';
 
-const MyRideRequests = () => {
+// version: change this number to load the list again
+const MyRideRequests = ({ version = 0, onChange }) => {
     const [myRequests, setMyRequests] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
 
     useEffect(() => {
-        fetchMyRequests();
-    }, []);
-
-    const fetchMyRequests = async () => {
-        try {
-            const token = localStorage.getItem('token');
-            const response = await axios.get(`${API_URL}/rides/requests/my`, {
-                headers: { 'x-auth-token': token }
-            });
-            setMyRequests(response.data);
-            setLoading(false);
-        } catch (err) {
-            console.error('Error fetching my requests:', err);
-            setError('Failed to load your ride requests.');
-            setLoading(false);
-        }
-    };
+        api.get('/rides/requests/my')
+            .then((res) => { setMyRequests(res.data.slice(0, 5)); setError(null); })
+            .catch((err) => setError(errorMessage(err, 'Failed to load your ride requests.')))
+            .finally(() => setLoading(false));
+    }, [version]);
 
     const handleCancel = async (id) => {
-        console.log('Attempting to cancel request:', id);
-        if (!window.confirm('Are you sure you want to cancel this request?')) {
-            console.log('Cancellation aborted by user');
-            return;
-        }
-
+        if (!window.confirm('Are you sure you want to cancel this request?')) return;
         try {
-            const token = localStorage.getItem('token');
-            console.log('Token found:', !!token);
-
-            const url = `${API_URL}/rides/request/${id}/cancel`;
-            console.log('Sending PUT to:', url);
-
-            const response = await axios.put(url, {}, {
-                headers: { 'x-auth-token': token }
-            });
-
-            console.log('Cancel response:', response.data);
-
-            // Update UI locally
-            setMyRequests(prev => prev.map(req =>
-                req._id === id ? { ...req, status: 'cancelled' } : req
-            ));
-
-            alert('Ride request cancelled successfully.');
+            await api.put(`/rides/request/${id}/cancel`);
+            setMyRequests((prev) => prev.map((req) => (req._id === id ? { ...req, status: 'cancelled' } : req)));
+            toast('Ride request cancelled.');
+            onChange?.();
         } catch (err) {
-            console.error('Error cancelling request:', err);
-            if (err.response) {
-                console.error('Server Error Data:', err.response.data);
-                console.error('Server Error Status:', err.response.status);
-                alert(`Failed: ${err.response.data.message || 'Server Error'}`);
-            } else if (err.request) {
-                console.error('No response received:', err.request);
-                alert('Network error: No response from server.');
-            } else {
-                alert(`Error: ${err.message}`);
-            }
+            toast(errorMessage(err, 'Failed to cancel the request.'), 'error');
         }
     };
 
@@ -77,7 +37,7 @@ const MyRideRequests = () => {
 
     return (
         <div className="bg-white rounded-lg shadow-md p-6 mt-6">
-            <h2 className="text-xl font-bold mb-4 text-gray-800">My Ride Requests</h2>
+            <h2 className="text-xl font-bold mb-4 text-gray-800">Recent Ride Requests</h2>
             <div className="space-y-4">
                 {myRequests.map(request => (
                     <div key={request._id} className="border border-gray-200 rounded-lg p-4 flex flex-col md:flex-row justify-between items-start md:items-center bg-gray-50 hover:bg-gray-100 transition-colors">
@@ -88,7 +48,7 @@ const MyRideRequests = () => {
                                         request.status === 'cancelled' ? 'bg-red-200 text-red-800' :
                                             'bg-gray-200 text-gray-800'
                                     }`}>
-                                    {request.status}
+                                    {request.status.replace('_', ' ')}
                                 </span>
                                 <span className="text-xs text-gray-500">
                                     {new Date(request.createdAt).toLocaleDateString()}

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import axios from 'axios';
-import { API_URL } from '../config';
+import api, { errorMessage } from '../utils/api';
+import toast from '../utils/toast';
 
 const SupportModal = ({ onClose }) => {
     const [description, setDescription] = useState('');
@@ -10,15 +10,11 @@ const SupportModal = ({ onClose }) => {
         e.preventDefault();
         setLoading(true);
         try {
-            const token = localStorage.getItem('token');
-            await axios.post(`${API_URL}/support`, { description }, {
-                headers: { 'x-auth-token': token }
-            });
-            alert('Support ticket submitted successfully!');
+            await api.post('/support', { description });
+            toast('Support ticket submitted successfully!');
             onClose();
         } catch (err) {
-            console.error(err);
-            alert('Failed to submit ticket. Please try again.');
+            toast(errorMessage(err, 'Failed to submit ticket. Please try again.'), 'error');
         } finally {
             setLoading(false);
         }
@@ -29,7 +25,7 @@ const SupportModal = ({ onClose }) => {
             <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-fade-in-up">
                 <div className="bg-brand-600 p-4 flex justify-between items-center text-white">
                     <h3 className="font-bold text-lg">Contact Support</h3>
-                    <button onClick={onClose} className="hover:bg-brand-700 p-1 rounded-full"><svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg></button>
+                    <button onClick={onClose} aria-label="Close" className="hover:bg-brand-700 p-1 rounded-full"><svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg></button>
                 </div>
                 <form onSubmit={handleSubmit} className="p-6">
                     <div className="mb-4">
@@ -39,6 +35,8 @@ const SupportModal = ({ onClose }) => {
                             onChange={(e) => setDescription(e.target.value)}
                             className="w-full border border-gray-300 rounded-lg p-3 focus:ring-2 focus:ring-brand-500 focus:border-transparent outline-none transition-all h-32"
                             placeholder="How can we help you?"
+                            maxLength={2000}
+                            aria-label="Describe your issue"
                             required
                         ></textarea>
                     </div>

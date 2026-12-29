@@ -1,167 +1,121 @@
-
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
-import io from "socket.io-client";
-
-import { API_URL } from '../config';
+import React, { useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import Chat from './Chat';
+import OfferedRides from '../components/OfferedRides';
+import api, { errorMessage } from '../utils/api';
+import { useLive } from '../utils/live';
+import toast from '../utils/toast';
+
+const PinForm = ({ onStart }) => {
+    const [pin, setPin] = useState('');
+    const [busy, setBusy] = useState(false);
+
+    const handleSubmit = async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        await onStart(pin);
+        setPin('');
+        setBusy(false);
+    };
+
+    return (
+        <form onSubmit={handleSubmit} className="mt-4 p-6 bg-blue-50 rounded-xl border border-blue-100">
+            <h3 className="text-lg font-bold text-blue-900 mb-3 text-center">Enter Ride PIN</h3>
+            <p className="text-sm text-blue-700 text-center mb-4">Ask the passenger for the 4-digit PIN to start the ride.</p>
+            <div className="flex flex-col gap-4">
+                <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    pattern="[0-9]{4}"
+                    title="4 digits"
+                    maxLength={4}
+                    required
+                    aria-label="Ride PIN"
+                    placeholder="0000"
+                    value={pin}
+                    onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+                    className="w-48 mx-auto text-center text-3xl font-mono font-bold tracking-[0.5em] py-3 rounded-lg border-2 border-blue-200 focus:border-blue-500 focus:ring-0 outline-none bg-white text-gray-800"
+                />
+                <button type="submit" disabled={busy} className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 rounded-lg shadow-md transition-all active:scale-95 disabled:opacity-60">
+                    {busy ? 'CHECKING...' : 'VERIFY PIN & START RIDE'}
+                </button>
+            </div>
+        </form>
+    );
+};
 
 const DriverDashboard = () => {
     const [requests, setRequests] = useState([]);
     const [activeRide, setActiveRide] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
+    const previousRide = useRef(null);
 
-    // Initial data fetch
-    useEffect(() => {
-        fetchInitialData();
-        // Poll for status updates if in a ride
-        const intervalId = setInterval(() => {
-            if (activeRide && activeRide.status !== 'completed') {
-                checkRideStatus();
-            }
-        }, 5000);
-        return () => clearInterval(intervalId);
-    }, [activeRide?._id]);
-
-    // Real-time Status Updates via Socket
-    useEffect(() => {
-        const socket = io(API_URL.replace('/api', ''), {
-            path: '/socket.io',
-            transports: ['websocket', 'polling']
-        });
-
-        // Listen for updates to CURRENT ride
-        if (activeRide && activeRide._id) {
-            socket.emit('join_ride', activeRide._id);
-            socket.on('ride_updated', (updatedRide) => {
-                console.log('Real-time update received:', updatedRide);
-
-                // If ride is cancelled, clear active ride
-                if (updatedRide.status === 'cancelled') {
-                    setActiveRide(null);
-                    setRequests(prev => prev.filter(r => r._id !== updatedRide._id)); // Remove from list if there
-                    alert("This ride has been cancelled by the passenger.");
-                } else {
-                    setActiveRide(updatedRide);
-                }
-            });
+    // Shows a ride and tells the driver when it ended while they were waiting.
+    const showRide = (ride, message) => {
+        const before = previousRide.current;
+        previousRide.current = ride;
+        setActiveRide(ride);
+        if (message) toast(message);
+        else if (before && !ride) {
+            toast(before.status === 'in_progress' ? 'Ride completed.' : 'This ride has been cancelled by the passenger.');
         }
+    };
 
-        // Listen for NEW requests (Global event for now)
-        socket.on('new_ride_request', (newRequest) => {
-            console.log('New ride request received:', newRequest);
-            // Only add if not already in list
-            setRequests(prev => {
-                if (prev.find(r => r._id === newRequest._id)) return prev;
-                return [newRequest, ...prev];
-            });
-        });
-
-        return () => socket.disconnect();
-    }, [activeRide?._id]);
-
-    const fetchInitialData = async () => {
+    const refresh = async () => {
         try {
-            setLoading(true);
-            const token = localStorage.getItem('token');
-
-            // 1. Check for active ride first
-            const rideRes = await axios.get(`${API_URL}/rides/requests/current`, {
-                headers: { 'x-auth-token': token }
-            });
-
-            if (rideRes.data) {
-                setActiveRide(rideRes.data);
-            } else {
-                // 2. If no active ride, fetch pending requests
-                const reqRes = await axios.get(`${API_URL}/rides/requests/pending`, {
-                    headers: { 'x-auth-token': token }
-                });
-                setRequests(reqRes.data);
-            }
-            setLoading(false);
+            const ride = (await api.get('/rides/requests/current', { params: { as: 'driver' } })).data;
+            showRide(ride);
+            if (!ride) setRequests((await api.get('/rides/requests/pending')).data);
+            setError(null);
         } catch (err) {
-            console.error(err);
-            setError('Failed to load dashboard data.');
+            // A short network problem should not wipe a ride off the screen.
+            if (!previousRide.current) setError(errorMessage(err, 'Failed to load dashboard data.'));
+        } finally {
             setLoading(false);
         }
     };
+    useLive(['ride_updated', 'ride_requests_changed'], refresh);
 
-    const checkRideStatus = async () => {
-        if (!activeRide) return;
+    // Runs one action, shows any problem, and always ends with fresh data.
+    const act = async (action, fallback) => {
         try {
-            const token = localStorage.getItem('token');
-            const res = await axios.get(`${API_URL}/rides/requests/current`, {
-                headers: { 'x-auth-token': token }
-            });
-            if (res.data) {
-                // Update state (e.g. if passenger reached)
-                setActiveRide(res.data);
-            } else {
-                // If null, ride is completed/gone
-                setActiveRide(null);
-                fetchInitialData(); // Refresh requests list
-            }
+            await action();
         } catch (err) {
-            console.error("Error polling ride status", err);
-        }
-    }
-
-    const handleAccept = async (id) => {
-        try {
-            const token = localStorage.getItem('token');
-            const res = await axios.put(`${API_URL}/rides/request/${id}/accept`, {}, {
-                headers: { 'x-auth-token': token }
-            });
-            // Switch to active ride view
-            setActiveRide(res.data.rideRequest);
-            setRequests([]); // Clear requests (or just hide them)
-        } catch (err) {
-            console.error(err);
-            alert(err.response?.data?.message || 'Failed to accept ride.');
+            toast(errorMessage(err, fallback), 'error');
+            refresh();
         }
     };
 
-    const handleEndRide = async () => {
-        if (!activeRide) return;
-        try {
-            const token = localStorage.getItem('token');
-            const res = await axios.put(`${API_URL}/rides/request/${activeRide._id}/driver-end`, {}, {
-                headers: { 'x-auth-token': token }
-            });
+    const handleAccept = (id) => act(async () => {
+        showRide((await api.put(`/rides/request/${id}/accept`)).data.rideRequest, 'Ride accepted!');
+    }, 'Failed to accept ride.');
 
-            // Update local state with latest from server
-            const updatedRide = res.data;
-            setActiveRide(updatedRide);
+    const handleStart = (pin) => act(async () => {
+        showRide((await api.put(`/rides/request/${activeRide._id}/start-ride`, { pin })).data.rideRequest, 'Ride started!');
+    }, 'Failed to start ride.');
 
-            if (updatedRide.status === 'completed') {
-                alert("Ride Completed! Both parties have confirmed.");
-                setActiveRide(null);
-                fetchInitialData();
-            } else {
-                // Logic handled by UI rendering "Waiting for passenger..."
-            }
-
-        } catch (err) {
-            console.error(err);
-            alert('Failed to end ride.');
+    const handleEndRide = () => act(async () => {
+        const ride = (await api.put(`/rides/request/${activeRide._id}/driver-end`)).data;
+        if (ride.status === 'completed') {
+            showRide(null, 'Ride completed! Both of you have confirmed.');
+            refresh();
+        } else {
+            showRide(ride);
         }
-    };
+    }, 'Failed to end ride.');
 
-    const handleReject = async (id) => {
-        if (!window.confirm('Are you sure you want to reject this request?')) return;
-        try {
-            const token = localStorage.getItem('token');
-            await axios.put(`${API_URL}/rides/request/${id}/reject`, {}, {
-                headers: { 'x-auth-token': token }
-            });
-            setRequests(requests.filter(req => req._id !== id));
-        } catch (err) {
-            console.error(err);
-            alert('Failed to reject ride request.');
-        }
-    };
+    const handleRelease = () => act(async () => {
+        if (!window.confirm('Leave this ride? The passenger will be matched with another driver.')) return;
+        showRide(null, (await api.put(`/rides/request/${activeRide._id}/release`)).data.message);
+        refresh();
+    }, 'Failed to leave this ride.');
+
+    const handleReject = (id) => act(async () => {
+        await api.put(`/rides/request/${id}/reject`);
+        setRequests((prev) => prev.filter((req) => req._id !== id));
+    }, 'Failed to decline ride request.');
 
     if (loading) return <div className="p-8 text-center text-gray-500">Loading dashboard...</div>;
     if (error) return <div className="p-8 text-center text-red-500">{error}</div>;
@@ -186,7 +140,6 @@ const DriverDashboard = () => {
                             <div>
                                 <h3 className="text-gray-500 text-sm uppercase tracking-wide font-semibold mb-1">Passenger</h3>
                                 <p className="text-2xl font-bold text-gray-800">{activeRide.requester?.name || 'Unknown'}</p>
-                                {/* Phone Number Display - ALREADY WAS HERE IN HEAD */}
                                 {activeRide.requester?.phone && <p className="text-blue-600 font-medium mt-1">{activeRide.requester.phone}</p>}
                             </div>
                             <div className="bg-gray-50 p-4 rounded-lg">
@@ -217,7 +170,7 @@ const DriverDashboard = () => {
                             {activeRide.driverEnded ? (
                                 <div className="bg-yellow-50 border-l-4 border-yellow-400 p-4 text-yellow-700">
                                     <p className="font-bold">You have ended the ride.</p>
-                                    <p>Waiting for passenger to confirm arrival to complete the transaction.</p>
+                                    <p>Waiting for passenger to confirm arrival. The ride ends by itself after 30 minutes.</p>
                                 </div>
                             ) : (
                                 activeRide.passengerReached && (
@@ -229,45 +182,14 @@ const DriverDashboard = () => {
                             )}
                         </div>
 
-                        {/* Driver PIN Input to Start Ride */}
+                        {/* The ride only starts with the PIN that the passenger sees */}
                         {activeRide.status === 'accepted' ? (
-                            <div className="mt-4 p-6 bg-blue-50 rounded-xl border border-blue-100">
-                                <h3 className="text-lg font-bold text-blue-900 mb-3 text-center">Enter Ride PIN</h3>
-                                <p className="text-sm text-blue-600 text-center mb-4">Ask the passenger for the 4-digit PIN to start the ride.</p>
-
-                                <div className="flex flex-col gap-4">
-                                    <div className="flex justify-center">
-                                        <input
-                                            type="text"
-                                            placeholder="0 0 0 0"
-                                            maxLength="4"
-                                            id="pinInput"
-                                            className="w-48 text-center text-3xl font-mono font-bold tracking-[0.5em] py-3 rounded-lg border-2 border-blue-200 focus:border-blue-500 focus:ring-0 outline-none uppercase bg-white text-gray-800"
-                                        />
-                                    </div>
-                                    <button
-                                        onClick={async () => {
-                                            const pin = document.getElementById('pinInput').value;
-                                            if (!pin || pin.length !== 4) return alert('Please enter a valid 4-digit PIN');
-
-                                            try {
-                                                const token = localStorage.getItem('token');
-                                                const res = await axios.put(`${API_URL}/rides/request/${activeRide._id}/start-ride`, { pin }, {
-                                                    headers: { 'x-auth-token': token }
-                                                });
-                                                setActiveRide(res.data.rideRequest);
-                                                alert('Ride Started!');
-                                            } catch (err) {
-                                                console.error(err);
-                                                alert(err.response?.data?.message || 'Failed to start ride');
-                                            }
-                                        }}
-                                        className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 rounded-lg shadow-md transition-all active:scale-95"
-                                    >
-                                        VERIFY PIN & START RIDE
-                                    </button>
-                                </div>
-                            </div>
+                            <>
+                                <PinForm onStart={handleStart} />
+                                <button onClick={handleRelease} className="mt-4 w-full py-3 rounded-lg font-semibold text-red-700 border border-red-200 hover:bg-red-50 transition-colors">
+                                    I can't make it. Leave this ride
+                                </button>
+                            </>
                         ) : (
                             <button
                                 onClick={handleEndRide}
@@ -294,16 +216,19 @@ const DriverDashboard = () => {
     // --- REQUESTS LIST VIEW ---
     return (
         <div className="container mx-auto p-6">
-            <h1 className="text-3xl font-bold mb-6 text-gray-800 border-l-4 border-blue-500 pl-4">Ride Requests</h1>
+            <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+                <h1 className="text-3xl font-bold text-gray-800 border-l-4 border-blue-500 pl-4">Ride Requests</h1>
+                <Link to="/rider/create-ride" className="btn-primary">Offer a Ride</Link>
+            </div>
 
             {requests.length === 0 ? (
                 <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-12 text-center">
                     <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-gray-50 mb-4">
                         <svg className="w-8 h-8 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4"></path></svg>
                     </div>
-                    <p className="text-gray-500 text-lg font-medium">No ride requests nearby.</p>
-                    <p className="text-gray-400 mt-1">We'll update this automatically when new requests come in.</p>
-                    <button onClick={fetchInitialData} className="mt-6 text-blue-600 hover:text-blue-800 font-medium">Refresh List</button>
+                    <p className="text-gray-500 text-lg font-medium">No ride requests right now.</p>
+                    <p className="text-gray-500 mt-1">We'll update this automatically when new requests come in.</p>
+                    <button onClick={refresh} className="mt-6 text-blue-600 hover:text-blue-800 font-medium">Refresh List</button>
                 </div>
             ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -366,6 +291,8 @@ const DriverDashboard = () => {
                     ))}
                 </div>
             )}
+
+            <OfferedRides />
         </div>
     );
 };

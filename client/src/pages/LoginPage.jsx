@@ -1,99 +1,41 @@
 // client/src/pages/LoginPage.jsx
 
 import React, { useState } from 'react';
-import axios from 'axios';
 import { useNavigate, Link } from 'react-router-dom';
-import setAuthToken from '../utils/setAuthToken';
-
-import { API_URL } from '../config';
+import api, { errorMessage } from '../utils/api';
+import { saveSession } from '../utils/session';
 
 function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
 
-  const [loginStep, setLoginStep] = useState(1);
-  const [tempData, setTempData] = useState(null);
+  // Set once an approved driver has logged in, to ask how they want to continue.
+  const [driverSession, setDriverSession] = useState(null);
 
   const navigate = useNavigate();
+
+  const enter = (session, mode) => {
+    saveSession(session, mode);
+    navigate('/'); // the start page sends everyone to their own dashboard
+  };
 
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
     setError('');
-
+    setLoading(true);
     try {
-      const response = await axios.post(`${API_URL}/auth/login`, {
-        email,
-        password,
-      });
-
-      const { token, user } = response.data;
-      setAuthToken(token);
-      setTempData({ token, user });
-
-      console.log('Login response user:', user); // DEBUG
-
-      if (user.role === 'ADMIN') {
-        completeLogin('PASSENGER', token, user);
-        navigate('/admin/dashboard');
-      } else if (user.isRider) {
-        setLoginStep(2);
-      } else {
-        completeLogin('PASSENGER', token, user);
-        navigate('/dashboard');
-      }
-
+      const { data } = await api.post('/auth/login', { email, password });
+      if (data.user.role === 'USER' && data.user.isRider) setDriverSession(data);
+      else enter(data, 'PASSENGER');
     } catch (err) {
-      setError('Login failed. Please check your credentials.');
-      console.error(err);
+      setError(errorMessage(err, 'Login failed. Please check your credentials.'));
+    } finally {
+      setLoading(false);
     }
   };
-
-  const completeLogin = (mode, token, user) => {
-    localStorage.setItem('token', token);
-    localStorage.setItem('user', JSON.stringify(user));
-    localStorage.setItem('activeMode', mode);
-  };
-
-  const handleRoleChoice = async (mode) => {
-    const { token, user } = tempData;
-
-    if (mode === 'DRIVER') {
-      if (user.isRider) {
-        // Approved Driver
-        completeLogin(mode, token, user);
-        navigate('/driver/dashboard');
-      } else {
-        // Not a driver yet. Check if they have applied.
-        try {
-          // We need a route to check my vehicle status.
-          // Current `api/vehicles` logic might need a "get my vehicle" route for users.
-          // For now, let's just handle it as "Pending or Not Applied"
-          // This logic assumes if they clicked "Offer a Ride" they WANT to be a driver.
-
-          // Fast check: If not isRider, show alert or redirect to status check
-          // A better UX:
-          // We will let them "login" as PASSENGER but redirect to 'become-rider' page 
-          // which can show "Pending" if they already applied.
-
-          // However, user specifically asked for "login on hold".
-          // So let's show an error message HERE.
-          setError("Your driver account is pending approval or not registered.");
-          return;
-        } catch (e) {
-          console.error(e);
-        }
-      }
-    } else {
-      // Passenger
-      completeLogin(mode, token, user);
-      navigate('/dashboard');
-    }
-  };
-
-  // Wait, I need to fetch status to differentiate "Not Applied" vs "Pending".
-  // Let's add a quick axios call inside handleRoleChoice if mode is DRIVER and !isRider
 
   return (
     <div className="relative min-h-screen flex items-center justify-center p-4">
@@ -107,13 +49,13 @@ function LoginPage() {
 
       <div className="relative z-10 glass-panel p-8 md:p-10 rounded-2xl w-full max-w-md animate-slide-up">
         <div className="text-center mb-8">
-          <h2 className="text-3xl font-heading font-bold text-gray-800">
+          <h1 className="text-3xl font-heading font-bold text-gray-800">
             Welcome Back
-          </h2>
+          </h1>
           <p className="text-gray-500 mt-2">Login to continue your journey</p>
         </div>
 
-        {loginStep === 1 && (
+        {!driverSession && (
           <>
             <form onSubmit={handleLoginSubmit} className="space-y-5">
               {error && (
@@ -129,6 +71,7 @@ function LoginPage() {
                 <input
                   id="email"
                   type="email"
+                  autoComplete="username"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
@@ -144,6 +87,7 @@ function LoginPage() {
                   <input
                     id="password"
                     type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
@@ -154,6 +98,7 @@ function LoginPage() {
                     type="button"
                     className="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-400 hover:text-gray-600 focus:outline-none"
                     onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
                   >
                     {showPassword ? (
                       <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -171,9 +116,10 @@ function LoginPage() {
               <div className="pt-2">
                 <button
                   type="submit"
-                  className="w-full btn-primary justify-center"
+                  disabled={loading}
+                  className="w-full btn-primary justify-center disabled:opacity-60"
                 >
-                  Sign In
+                  {loading ? 'Signing in...' : 'Sign In'}
                 </button>
               </div>
             </form>
@@ -186,21 +132,21 @@ function LoginPage() {
           </>
         )}
 
-        {loginStep === 2 && (
+        {driverSession && (
           <div className="animate-fade-in">
             <h3 className="text-xl font-bold text-center text-gray-800 mb-6">
-              Hello, {tempData.user.name}!
+              Hello, {driverSession.user.name}!
             </h3>
             <p className="text-center text-gray-600 mb-8">How would you like to continue today?</p>
             <div className="space-y-4">
               <button
-                onClick={() => handleRoleChoice('PASSENGER')}
+                onClick={() => enter(driverSession, 'PASSENGER')}
                 className="w-full btn-primary flex items-center justify-center space-x-2"
               >
                 <span>Find a Ride</span>
               </button>
               <button
-                onClick={() => handleRoleChoice('DRIVER')}
+                onClick={() => enter(driverSession, 'DRIVER')}
                 className="w-full btn-outline flex items-center justify-center space-x-2 bg-white"
               >
                 <span>Offer a Ride</span>

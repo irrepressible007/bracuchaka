@@ -1,20 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import axios from 'axios';
-import { API_URL } from '../config';
+import api, { errorMessage } from '../utils/api';
+import toast from '../utils/toast';
+
+// Shown to the passenger. The server works out the real fare with the same rate.
+const TK_PER_KM = 25;
 
 export default function RideFarePage() {
   const { state } = useLocation();
   const navigate = useNavigate();
 
-  const { startLocation, destination, distanceKm, fareTk, routeGeoJson } = state || {};
+  const { start, dest, distanceKm, routeGeoJson } = state || {};
   const mapRef = useRef(null);
   const mapInstanceRef = useRef(null);
 
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -35,7 +37,7 @@ export default function RideFarePage() {
 
       // Fit map to route
       mapInstanceRef.current.fitBounds(routeLine.getBounds());
-    } catch (e) {
+    } catch {
       setError('Failed to render map.');
     }
 
@@ -48,43 +50,31 @@ export default function RideFarePage() {
     };
   }, [routeGeoJson]);
 
+  // Opened directly, without choosing a route first.
+  if (!start || !dest) return <Navigate to="/dashboard" replace />;
+
   const handleRequestRide = async () => {
     setLoading(true);
     setError('');
-    setSuccess('');
     try {
-      const token = localStorage.getItem('token');
-      if (!token) {
-        setError('You must be logged in to request a ride.');
-        setLoading(false);
-        return;
-      }
-
-      await axios.post(
-        `${API_URL}/rides/request`,
-        {
-          startLocation,
-          destination,
-          fare: fareTk,
-          distance: distanceKm ? `${distanceKm} km` : ''
-        },
-        {
-          headers: { Authorization: `Bearer ${token}` }
-        }
-      );
-
-      setSuccess('Ride request sent successfully! A driver will accept shortly.');
-
+      const point = ({ lat, lon }) => ({ lat, lon });
+      await api.post('/rides/request', {
+        startLocation: start.label.slice(0, 300),
+        destination: dest.label.slice(0, 300),
+        startCoords: point(start),
+        destCoords: point(dest),
+        distanceKm,
+      });
+      toast('Ride request sent! We are looking for a driver.');
+      navigate('/dashboard');
     } catch (err) {
-      console.error(err);
-      setError(err.response?.data?.message || 'Failed to send ride request.');
-    } finally {
+      setError(errorMessage(err, 'Failed to send ride request.'));
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 flex items-center justify-center px-4">
+    <div className="flex items-center justify-center px-4 lg:mt-8">
       <div className="max-w-md w-full bg-white shadow-md rounded-lg p-6">
         <h2 className="text-2xl font-bold text-center text-gray-800 mb-4">Ride Fare</h2>
 
@@ -94,26 +84,20 @@ export default function RideFarePage() {
           </div>
         )}
 
-        {success && (
-          <div className="p-3 bg-green-100 border border-green-400 text-green-700 rounded-md mb-4">
-            {success}
-          </div>
-        )}
-
         <div className="space-y-2 mb-6">
           <div className="text-gray-700">
-            <span className="font-medium">From:</span> {startLocation || '—'}
+            <span className="font-medium">From:</span> {start.label}
           </div>
           <div className="text-gray-700">
-            <span className="font-medium">To:</span> {destination || '—'}
+            <span className="font-medium">To:</span> {dest.label}
           </div>
           <div className="text-gray-700">
-            <span className="font-medium">Distance:</span> {distanceKm != null ? `${distanceKm} km` : '—'}
+            <span className="font-medium">Distance:</span> {distanceKm} km
           </div>
           <div className="text-gray-800 text-xl font-semibold">
-            Fare: {fareTk != null ? `${fareTk} tk` : '—'}
+            Fare: ৳{Math.round(distanceKm * TK_PER_KM)}
           </div>
-          <p className="text-xs text-gray-500">Rate: 25 tk per km</p>
+          <p className="text-xs text-gray-500">Rate: {TK_PER_KM} tk per km</p>
         </div>
 
         {/* Map container */}
@@ -126,29 +110,15 @@ export default function RideFarePage() {
         </div>
 
         <div className="space-y-3">
-          {!success && (
-            <button
-              onClick={handleRequestRide}
-              disabled={loading}
-              className={`w-full flex justify-center py-3 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white 
-                ${loading ? 'bg-indigo-400 cursor-not-allowed' : 'bg-indigo-600 hover:bg-indigo-700'} 
-                focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500`}
-            >
-              {loading ? 'Sending Request...' : 'Send Ride Request'}
-            </button>
-          )}
+          <button onClick={handleRequestRide} disabled={loading} className="w-full btn-primary disabled:opacity-60">
+            {loading ? 'Sending Request...' : 'Send Ride Request'}
+          </button>
 
           <button
             onClick={() => navigate(-1)}
             className="w-full flex justify-center py-3 px-4 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-brand-500"
           >
             Back
-          </button>
-          <button
-            onClick={() => navigate('/')}
-            className="w-full flex justify-center py-3 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-brand-600 hover:bg-brand-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-brand-500"
-          >
-            Go to Home
           </button>
         </div>
       </div>

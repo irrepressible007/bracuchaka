@@ -1,19 +1,17 @@
-
-
-export async function searchPlaces(query) {
+// Place search with OpenStreetMap Nominatim. Its usage policy allows about one
+// request per second, so callers must wait until the user stops typing.
+export async function searchPlaces(query, signal) {
   const params = new URLSearchParams({
     q: query,
     format: 'json',
-    addressdetails: '1',
     limit: '5',
-    countrycodes: 'bd', // optional: prefer Bangladesh
+    countrycodes: 'bd', // only places in Bangladesh
   });
-  const url = `https://nominatim.openstreetmap.org/search?${params.toString()}`;
-  const res = await fetch(url, {
-    headers: {
-      'Accept': 'application/json',
-    },
+  const res = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
+    headers: { Accept: 'application/json' },
+    signal,
   });
   if (!res.ok) throw new Error('Failed to query places');
-  return res.json(); // array of { display_name, lat, lon, ... }
+  const places = await res.json();
+  return places.map((p) => ({ label: p.display_name, lat: parseFloat(p.lat), lon: parseFloat(p.lon) }));
 }

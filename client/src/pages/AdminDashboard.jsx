@@ -1,182 +1,112 @@
 // client/src/pages/AdminDashboard.jsx
 
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
-import { useNavigate } from 'react-router-dom';
+import React, { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import api, { errorMessage } from '../utils/api';
+import { useLive } from '../utils/live';
+import { clearSession, useSession } from '../utils/session';
+import toast from '../utils/toast';
 
-import { API_URL } from '../config';
+const TITLES = { overview: 'Overview', emergencies: 'Emergencies', users: 'User Management', vehicles: 'Vehicle Approvals', complaints: 'Support Tickets' };
+const LISTS = { emergencies: '/admin/emergencies', users: '/admin/users', vehicles: '/admin/pending-vehicles', complaints: '/admin/complaints' };
+
+// An SOS location is "latitude, longitude" when the phone could provide one.
+const isCoordinates = (text) => /^-?\d+(\.\d+)?, -?\d+(\.\d+)?$/.test(text);
 
 function AdminDashboard() {
+  const { user: me } = useSession();
   const [activeTab, setActiveTab] = useState('overview');
-  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
 
   // Data States
-  const [stats, setStats] = useState({ totalUsers: 0, activeRides: 0, pendingVehicles: 0, pendingComplaints: 0 });
+  const [stats, setStats] = useState({ totalUsers: 0, activeRides: 0, pendingVehicles: 0, pendingComplaints: 0, activeEmergencies: 0 });
   const [liveRides, setLiveRides] = useState([]);
-  const [users, setUsers] = useState([]);
-  const [pendingVehicles, setPendingVehicles] = useState([]);
-  const [complaints, setComplaints] = useState([]);
+  const [lists, setLists] = useState({}); // one list per tab; missing means not loaded yet
+  const { emergencies = [], users = [], vehicles: pendingVehicles = [], complaints = [] } = lists;
+  const loading = activeTab !== 'overview' && !lists[activeTab] && !error;
 
   // Modal State
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [newAdmin, setNewAdmin] = useState({ name: '', email: '', password: '' });
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
   const navigate = useNavigate();
 
   // --- FETCHING DATA ---
-  useEffect(() => {
-    fetchData();
-    // Poll for live data if on Overview
-    const interval = setInterval(() => {
-      if (activeTab === 'overview') fetchOverviewData();
-    }, 10000);
-    return () => clearInterval(interval);
-  }, [activeTab]);
-
-  const fetchData = () => {
-    setLoading(true);
-    switch (activeTab) {
-      case 'overview': fetchOverviewData(); break;
-      case 'users': fetchUsers(); break;
-      case 'vehicles': fetchPendingVehicles(); break;
-      case 'complaints': fetchComplaints(); break;
-      default: break;
+  const load = async (tab) => {
+    try {
+      const requests = [api.get('/admin/stats')]; // always, so that a new SOS is noticed on every tab
+      if (tab === 'overview') requests.push(api.get('/admin/live-rides'));
+      else requests.push(api.get(LISTS[tab]));
+      const [statsRes, dataRes] = await Promise.all(requests);
+      setStats(statsRes.data);
+      if (tab === 'overview') setLiveRides(dataRes.data);
+      else setLists((prev) => ({ ...prev, [tab]: dataRes.data }));
+      setError('');
+    } catch (err) {
+      setError(errorMessage(err, 'Failed to load this page.'));
     }
   };
+  useLive(['sos_alert'], () => load(activeTab), 10000);
 
-  const fetchOverviewData = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const [statsRes, ridesRes] = await Promise.all([
-        axios.get(`${API_URL}/admin/stats`, { headers: { 'x-auth-token': token } }),
-        axios.get(`${API_URL}/admin/live-rides`, { headers: { 'x-auth-token': token } })
-      ]);
-      setStats(statsRes.data);
-      setLiveRides(ridesRes.data);
-    } catch (err) { console.error(err); }
-    finally { setLoading(false); }
-  };
-
-  const fetchUsers = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${API_URL}/admin/users`, { headers: { 'x-auth-token': token } });
-      setUsers(res.data);
-    } catch (err) { console.error(err); }
-    finally { setLoading(false); }
-  };
-
-  const fetchPendingVehicles = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${API_URL}/admin/pending-vehicles`, { headers: { 'x-auth-token': token } });
-      setPendingVehicles(res.data);
-    } catch (err) { console.error(err); }
-    finally { setLoading(false); }
-  };
-
-  const fetchComplaints = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${API_URL}/admin/complaints`, { headers: { 'x-auth-token': token } });
-      setComplaints(res.data);
-    } catch (err) { console.error(err); }
-    finally { setLoading(false); }
+  const openTab = (tab) => {
+    setActiveTab(tab);
+    setIsSidebarOpen(false);
+    setError('');
+    load(tab);
   };
 
   // --- ACTIONS ---
-  const handleApproveVehicle = async (id) => {
+  const act = async (question, action, done) => {
+    if (question && !window.confirm(question)) return;
     try {
-      const token = localStorage.getItem('token');
-      await axios.put(`${API_URL}/admin/approve-vehicle/${id}`, {}, { headers: { 'x-auth-token': token } });
-      fetchPendingVehicles(); // Refresh
-      alert('Vehicle Approved!');
-    } catch (err) { alert('Action failed'); }
+      await action();
+      if (done) toast(done);
+    } catch (err) {
+      toast(errorMessage(err, 'Action failed'), 'error');
+    }
+    load(activeTab);
   };
 
-  const handleRejectVehicle = async (id) => {
-    if (!window.confirm("Are you sure you want to reject this vehicle application? It will be deleted.")) return;
-    try {
-      const token = localStorage.getItem('token');
-      await axios.put(`${API_URL}/admin/reject-vehicle/${id}`, {}, { headers: { 'x-auth-token': token } });
-      fetchPendingVehicles(); // Refresh
-      alert('Vehicle Rejected and Removed.');
-    } catch (err) { alert('Action failed'); }
-  };
-
-  const handleBlockUser = async (id) => {
-    try {
-      const token = localStorage.getItem('token');
-      await axios.put(`${API_URL}/admin/users/${id}/block`, {}, { headers: { 'x-auth-token': token } });
-      fetchUsers();
-    } catch (err) { alert('Action failed'); }
-  };
-
-  const handleDeleteUser = async (id) => {
-    if (!window.confirm("Permanently delete this user?")) return;
-    try {
-      const token = localStorage.getItem('token');
-      await axios.delete(`${API_URL}/admin/users/${id}`, { headers: { 'x-auth-token': token } });
-      fetchUsers();
-    } catch (err) { alert('Action failed'); }
-  };
-
-  const handleMakeAdmin = async (id) => {
-    if (!window.confirm("Promote this user to Admin?")) return;
-    try {
-      const token = localStorage.getItem('token');
-      await axios.put(`${API_URL}/admin/users/${id}/make-admin`, {}, { headers: { 'x-auth-token': token } });
-      fetchUsers();
-    } catch (err) { alert('Action failed'); }
-  };
-
-  const handleResolveComplaint = async (id) => {
-    try {
-      const token = localStorage.getItem('token');
-      await axios.put(`${API_URL}/admin/complaints/${id}/resolve`, {}, { headers: { 'x-auth-token': token } });
-      fetchComplaints();
-    } catch (err) { alert('Action failed'); }
-  };
+  const handleApproveVehicle = (id) => act(null, () => api.put(`/admin/approve-vehicle/${id}`), 'Vehicle approved!');
+  const handleRejectVehicle = (id) => act('Are you sure you want to reject this vehicle application? It will be deleted.', () => api.put(`/admin/reject-vehicle/${id}`), 'Vehicle rejected and removed.');
+  const handleBlockUser = (user) => act(user.isBlocked ? null : `Block ${user.name}? They will be signed out, and their open rides will be cancelled.`, () => api.put(`/admin/users/${user._id}/block`));
+  const handleDeleteUser = (user) => act(`Permanently delete ${user.name}? This cannot be undone.`, () => api.delete(`/admin/users/${user._id}`), 'User deleted.');
+  const handleResolveComplaint = (id) => act(null, () => api.put(`/admin/complaints/${id}/resolve`));
+  const handleResolveEmergency = (id) => act('Mark this emergency as resolved?', () => api.put(`/admin/emergencies/${id}/resolve`));
 
   const handleCreateAdmin = async (e) => {
     e.preventDefault();
     try {
-      const token = localStorage.getItem('token');
-      await axios.post(`${API_URL}/admin/create-admin`, {
-        name: newAdmin.name,
-        username: newAdmin.email,
-        password: newAdmin.password
-      }, { headers: { 'x-auth-token': token } });
-      alert('New Admin Created Successfully!');
+      await api.post('/admin/create-admin', { name: newAdmin.name, username: newAdmin.email, password: newAdmin.password });
+      toast('New admin created successfully!');
       setShowAdminModal(false);
       setNewAdmin({ name: '', email: '', password: '' });
-      fetchUsers();
+      load(activeTab);
     } catch (err) {
-      alert(err.response?.data?.message || 'Failed to create admin');
+      toast(errorMessage(err, 'Failed to create admin'), 'error');
     }
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('token');
-    navigate('/');
-  }
-
-
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-
-  // ... (existing fetch functions remain same)
+    clearSession();
+    navigate('/admin/login');
+  };
 
   // --- RENDER HELPERS ---
-  const SidebarItem = ({ id, icon, label }) => (
+  const sidebarItem = (id, icon) => (
     <button
-      onClick={() => { setActiveTab(id); setIsSidebarOpen(false); }}
+      onClick={() => openTab(id)}
       className={`w-full flex items-center px-6 py-4 text-left font-medium transition-all duration-200 border-l-4
       ${activeTab === id
           ? 'bg-gray-800 text-white border-blue-500 shadow-inner'
           : 'border-transparent text-gray-400 hover:bg-gray-800 hover:text-gray-100'}`}
     >
       <span className={`mr-3 ${activeTab === id ? 'text-blue-400' : 'text-gray-500'}`}>{icon}</span>
-      {label}
+      {TITLES[id]}
+      {id === 'emergencies' && stats.activeEmergencies > 0 && (
+        <span className="ml-auto bg-red-600 text-white text-xs font-bold rounded-full px-2 py-0.5">{stats.activeEmergencies}</span>
+      )}
     </button>
   );
 
@@ -209,10 +139,11 @@ function AdminDashboard() {
         </div>
 
         <nav className="flex-1 py-6 space-y-1 overflow-y-auto">
-          <SidebarItem id="overview" label="Overview" icon={<svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" /></svg>} />
-          <SidebarItem id="users" label="User Management" icon={<svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" /></svg>} />
-          <SidebarItem id="vehicles" label="Vehicle Approvals" icon={<svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>} />
-          <SidebarItem id="complaints" label="Support Tickets" icon={<svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>} />
+          {sidebarItem('overview', <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" /></svg>)}
+          {sidebarItem('emergencies', <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 17h5l-1.4-1.4A2 2 0 0118 14.2V11a6 6 0 10-12 0v3.2c0 .5-.2 1-.6 1.4L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" /></svg>)}
+          {sidebarItem('users', <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" /></svg>)}
+          {sidebarItem('vehicles', <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>)}
+          {sidebarItem('complaints', <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>)}
         </nav>
 
         <div className="p-4 border-t border-gray-800 bg-gray-900">
@@ -231,17 +162,23 @@ function AdminDashboard() {
             <button onClick={() => setIsSidebarOpen(true)} className="lg:hidden mr-4 text-gray-600">
               <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6h16M4 12h16M4 18h16" /></svg>
             </button>
-            <h2 className="text-xl lg:text-2xl font-bold text-gray-800 capitalize">{activeTab.replace('-', ' ')}</h2>
+            <h2 className="text-xl lg:text-2xl font-bold text-gray-800 capitalize">{TITLES[activeTab]}</h2>
           </div>
           <div className="flex items-center space-x-4">
-            <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center text-blue-800 font-bold border-2 border-blue-200">
-              A
-            </div>
+            <Link to="/profile" title="My profile and password" aria-label="My profile and password" className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center text-blue-800 font-bold border-2 border-blue-200 hover:bg-blue-200">
+              {me?.name?.charAt(0) || 'A'}
+            </Link>
           </div>
         </header>
 
         <main className="flex-1 p-4 lg:p-8">
-          {loading && activeTab !== 'overview' ? (
+          {stats.activeEmergencies > 0 && activeTab !== 'emergencies' && (
+            <button onClick={() => openTab('emergencies')} className="w-full mb-6 p-4 rounded-xl bg-red-700 hover:bg-red-800 text-white font-bold text-left shadow-lg" role="alert">
+              {stats.activeEmergencies === 1 ? '1 active SOS alert' : `${stats.activeEmergencies} active SOS alerts`}. Open now
+            </button>
+          )}
+          {error && <div className="p-4 mb-6 bg-red-50 border-l-4 border-red-500 text-red-700 rounded-lg" role="alert">{error}</div>}
+          {loading ? (
             <div className="flex justify-center items-center h-full">
               <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
             </div>
@@ -292,6 +229,45 @@ function AdminDashboard() {
                 </div>
               )}
 
+              {/* EMERGENCIES TAB */}
+              {activeTab === 'emergencies' && (
+                <div className="space-y-4 animate-fade-in">
+                  {emergencies.length === 0 && <p className="bg-white rounded-xl border border-gray-200 text-gray-500 text-center py-8">No SOS alerts.</p>}
+                  {emergencies.map((alert) => (
+                    <div key={alert._id} className={`bg-white rounded-xl border p-5 ${alert.status === 'ACTIVE' ? 'border-red-400 shadow-lg' : 'border-gray-200'}`}>
+                      <div className="flex flex-wrap justify-between items-start gap-3 mb-3">
+                        <div>
+                          <p className="font-bold text-lg text-gray-900">{alert.user?.name || 'Deleted user'}</p>
+                          <p className="text-sm text-gray-600">{alert.user?.email}</p>
+                          {alert.user?.phone && <a href={`tel:${alert.user.phone}`} className="font-bold text-blue-700 underline">{alert.user.phone}</a>}
+                        </div>
+                        <span className={`text-xs font-bold px-3 py-1 rounded-full ${alert.status === 'ACTIVE' ? 'bg-red-700 text-white' : 'bg-green-100 text-green-800'}`}>{alert.status}</span>
+                      </div>
+                      <div className="text-sm text-gray-700 space-y-1">
+                        <p><span className="font-semibold">Time:</span> {new Date(alert.createdAt).toLocaleString()}</p>
+                        <p>
+                          <span className="font-semibold">Location:</span>{' '}
+                          {isCoordinates(alert.location) ? (
+                            <a href={`https://www.openstreetmap.org/?mlat=${alert.location.split(', ')[0]}&mlon=${alert.location.split(', ')[1]}#map=17/${alert.location.replace(', ', '/')}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">{alert.location} (open map)</a>
+                          ) : alert.location}
+                        </p>
+                        {alert.ride && (
+                          <p>
+                            <span className="font-semibold">On a ride:</span> {alert.ride.startLocation} to {alert.ride.destination}.
+                            {' '}Driver {alert.ride.driver?.name} ({alert.ride.driver?.phone || 'no phone'}), passenger {alert.ride.requester?.name} ({alert.ride.requester?.phone || 'no phone'}),
+                            {' '}{alert.ride.vehicle?.color} {alert.ride.vehicle?.bikeName} {alert.ride.vehicle?.registrationNumber}
+                          </p>
+                        )}
+                        {alert.status === 'RESOLVED' && <p><span className="font-semibold">Resolved by:</span> {alert.resolvedBy?.name || 'Unknown'}</p>}
+                      </div>
+                      {alert.status === 'ACTIVE' && (
+                        <button onClick={() => handleResolveEmergency(alert._id)} className="mt-4 bg-gray-900 hover:bg-gray-800 text-white text-sm font-bold px-4 py-2 rounded-lg">Mark as Resolved</button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {/* USERS TAB */}
               {activeTab === 'users' && (
                 <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden animate-fade-in">
@@ -320,8 +296,9 @@ function AdminDashboard() {
                               <div className="flex items-center">
                                 <img
                                   className="h-10 w-10 rounded-full object-cover border border-gray-200"
-                                  src={user.profilePhotoUrl || "https://upload.wikimedia.org/wikipedia/commons/7/7c/Profile_avatar_placeholder_large.png"}
+                                  src={user.profilePhotoUrl || '/2.png'}
                                   alt=""
+                                  onError={(e) => { e.target.onerror = null; e.target.src = '/2.png'; }}
                                 />
                                 <div className="ml-4">
                                   <div className="text-sm font-medium text-gray-900">{user.name}</div>
@@ -347,14 +324,15 @@ function AdminDashboard() {
                               </span>
                             </td>
                             <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
-                              {/* Make Admin Removed */}
+                              {user._id === me?.id ? <span className="text-gray-500">You</span> : (<>
                               <button
-                                onClick={() => handleBlockUser(user._id)}
+                                onClick={() => handleBlockUser(user)}
                                 className={`${user.isBlocked ? 'text-green-600 hover:text-green-800 bg-green-50' : 'text-orange-600 hover:text-orange-800 bg-orange-50'} px-3 py-1 rounded-md transition-colors`}
                               >
                                 {user.isBlocked ? 'Unblock' : 'Block'}
                               </button>
-                              <button onClick={() => handleDeleteUser(user._id)} className="text-red-600 hover:text-red-800 bg-red-50 px-3 py-1 rounded-md transition-colors">Delete</button>
+                              <button onClick={() => handleDeleteUser(user)} className="text-red-600 hover:text-red-800 bg-red-50 px-3 py-1 rounded-md transition-colors">Delete</button>
+                              </>)}
                             </td>
                           </tr>
                         ))}
@@ -372,10 +350,10 @@ function AdminDashboard() {
                       {pendingVehicles.map(v => (
                         <div key={v._id} className="border border-gray-200 rounded-xl p-4 hover:shadow-lg transition-all flex flex-col bg-white">
                           <div className="relative h-48 bg-gray-100 rounded-lg mb-4 overflow-hidden group">
-                            {/* Image Mockup - Replace with v.vehiclePhotoUrl if available */}
                             <img
-                              src={v.systemImageUrl || "/api/placeholder/400/320"}
-                              alt="Vehicle"
+                              src={v.systemImageUrl || '/land.png'}
+                              alt=""
+                              onError={(e) => { e.target.onerror = null; e.target.src = '/land.png'; }}
                               className="w-full h-full object-cover transform group-hover:scale-110 transition-transform duration-500"
                             />
                             <div className="absolute top-2 right-2 bg-black/60 text-white text-xs px-2 py-1 rounded backdrop-blur-sm">
@@ -386,7 +364,8 @@ function AdminDashboard() {
                           <div className="flex-1 mb-4">
                             <h4 className="font-bold text-gray-800 text-lg">{v.bikeName} <span className="text-sm font-normal text-gray-500">({v.bikeModel})</span></h4>
                             <div className="text-sm text-gray-600 space-y-1 mt-2">
-                              <p><span className="font-semibold">Owner:</span> {v.owner?.name}</p>
+                              <p><span className="font-semibold">Owner:</span> {v.owner?.name || 'Deleted user'} {v.owner?.phone && `(${v.owner.phone})`}</p>
+                              <p><span className="font-semibold">Year:</span> {v.modelYear}</p>
                               <p><span className="font-semibold">Reg No:</span> {v.registrationNumber}</p>
                               <p><span className="font-semibold">License:</span> {v.licenseNumber}</p>
                             </div>
@@ -417,14 +396,17 @@ function AdminDashboard() {
                           <div className="flex justify-between items-start mb-3">
                             <div className="flex items-center space-x-3">
                               <div className={`w-2 h-2 rounded-full ${c.status === 'resolved' ? 'bg-green-500' : 'bg-red-500'}`}></div>
-                              <span className="font-bold text-gray-800">From: {c.submittedBy?.name}</span>
+                              <span className="font-bold text-gray-800">
+                                From: {c.submittedBy?.name || 'Deleted user'}
+                                {c.reportedUser && <span className="text-red-700"> about {c.reportedUser.name} ({c.reportedUser.email})</span>}
+                              </span>
                             </div>
                             <span className={`text-xs px-2 py-1 rounded-full border ${c.status === 'resolved' ? 'bg-green-100 text-green-800 border-green-200' : 'bg-red-100 text-red-800 border-red-200'}`}>
                               {c.status.toUpperCase()}
                             </span>
                           </div>
 
-                          <div className="bg-gray-100 p-3 rounded-lg text-gray-600 text-sm mb-4">
+                          <div className="bg-gray-100 p-3 rounded-lg text-gray-700 text-sm mb-4 whitespace-pre-wrap break-words">
                             "{c.description}"
                           </div>
 
@@ -447,13 +429,12 @@ function AdminDashboard() {
         </main>
       </div>
 
-      {/* CREATE ADMIN MODAL (Unchanged mostly, just styling tweaks) */}
+      {/* CREATE ADMIN MODAL */}
       {showAdminModal && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-8 max-w-md w-full shadow-2xl animate-scale-in">
             <h3 className="text-2xl font-bold mb-6 text-gray-800 border-b pb-2">Create New Admin</h3>
             <form onSubmit={handleCreateAdmin} className="space-y-4">
-              {/* Form fields same as before, just styled inputs */}
               <div>
                 <label className="block text-gray-700 text-sm font-bold mb-2">Name</label>
                 <input type="text" required className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -465,8 +446,8 @@ function AdminDashboard() {
                   value={newAdmin.email} onChange={e => setNewAdmin({ ...newAdmin, email: e.target.value })} />
               </div>
               <div>
-                <label className="block text-gray-700 text-sm font-bold mb-2">Password</label>
-                <input type="password" required className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                <label className="block text-gray-700 text-sm font-bold mb-2">Password (at least 12 characters)</label>
+                <input type="password" required minLength={12} autoComplete="new-password" className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   value={newAdmin.password} onChange={e => setNewAdmin({ ...newAdmin, password: e.target.value })} />
               </div>
               <div className="flex justify-end space-x-3 pt-6">

@@ -1,48 +1,49 @@
 BRACU CHAKA PROJECT MANUAL
 ==========================
 
+Setup, environment variables, tests and deployment are described in README.md.
+
 1. ACCESSING THE SYSTEM
 -----------------------
 
-A. PASSENGER & DRIVER (Public Access)
-   - URL: http://localhost:5173/ or http://localhost:5173/login
-   - Login/Register: Standard login for Riders and Passengers.
+A. PASSENGER & DRIVER
+   - URL: http://localhost:5173/
+   - Anyone with a BRACU email address can register as a passenger.
+   - To drive, open "Become a Driver" and submit the bike details. An admin
+     has to approve them before driver mode appears in the menu.
 
-B. ADMIN DASHBOARD (Hidden & Secure)
-   - Direct Link: http://localhost:5173/admin/dashboard
-   - Login Page: http://localhost:5173/admin/login
-   - IMPORTANT: 
-     1. There is NO link on the main site. You must know the URL.
-     2. If you are not logged in as Admin, you are redirected to the Admin Login page.
-     3. You CANNOT log in as a normal user on the Admin Login page.
+B. ADMIN DASHBOARD
+   - Login page: http://localhost:5173/admin/login
+   - There is no link to it on the main site.
+   - Normal users cannot log in there.
+   - Create the first admin with "npm run admin:create" in the api folder.
+     Forgotten password: "npm run admin:reset". Never write a password in
+     this file: the repository is public.
 
-   - Initial Credentials (Super Admin):
-     Email: admin@bracu-chaka
-     Password: admin1234@
+2. FEATURES
+-----------
 
-2. NEW FEATURES & CHANGES
--------------------------
+A. RIDE REQUESTS
+   - One active ride at a time for each user.
+   - The passenger gets a 4-digit PIN. The driver needs it to start the ride.
+   - The ride ends when both confirm, or 30 minutes after the first one does.
+   - The passenger can cancel, and the driver can leave, until the ride starts.
+   - Passenger and driver can chat during the ride.
 
-A. ROBUST RIDE FLOW
-   - Single Active Ride: Users limited to one ride at a time.
-   - Dual-Confirmation: Ride ends only when Driver ends + Passenger confirms arrival.
-   - Live Updates: Real-time dashboard syncing.
+B. SHARED RIDES
+   - Drivers offer a planned ride with a number of seats.
+   - Passengers search, book a seat, and can cancel the booking.
+   - Drivers see who booked, and can cancel or complete the ride.
 
-B. ADMIN ECOSYSTEM
-   - Dedicated Login: Separate secure entry for admins.
-   - Create Admin: Admins can create other admins directly from the dashboard.
-   - User Management: Block, Delete, Promote users.
-   - Live Monitoring: Real-time feed of active rides.
-   - Vehicle Verification: Approve driver vehicles.
+C. SAFETY
+   - The SOS button sends location and ride details to the admin panel.
+     It does not contact the police or campus security by itself.
+   - Users can report, rate and block each other. Blocked people are not
+     matched again.
 
-3. TECHNICAL IMPLEMENTATION SUMMARY
------------------------------------
-
-A. BACKEND (API)
-   - Route `POST /api/admin/create-admin`: Secure endpoint for admin creation.
-   - Middleware: Strict role-based access control.
-
-B. FRONTEND (CLIENT)
-   - `AdminLogin.jsx`: Dedicated login page with role verification.
-   - `AdminDashboard.jsx`: Sidebar layout with "Create Admin" modal and live stats.
-   - `ProtectedRoute.jsx`: Smart redirection logic (`/admin` -> `/admin/login`).
+D. ADMIN PANEL
+   - Overview: live rides and totals.
+   - Emergencies: SOS alerts, with phone numbers and a map link.
+   - User Management: block, delete, and create admins.
+   - Vehicle Approvals: approve or reject drivers.
+   - Support Tickets: complaints and reports.

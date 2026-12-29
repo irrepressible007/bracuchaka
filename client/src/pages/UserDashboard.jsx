@@ -1,17 +1,17 @@
 // client/src/pages/UserDashboard.jsx
 
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import React, { useEffect, useRef, useState } from 'react';
 import RideRequestForm from '../components/RideRequestForm';
 import MyRideRequests from '../components/MyRideRequests';
 import Chat from './Chat';
-import io from "socket.io-client";
-
-import { API_URL } from '../config';
+import api, { errorMessage } from '../utils/api';
+import { useLive } from '../utils/live';
+import toast from '../utils/toast';
 
 // --- RideCard Component ---
 const RideCard = ({ ride, onBook }) => {
-  const [isBooked, setIsBooked] = useState(false);
+  const [isBooking, setIsBooking] = useState(false);
+  const isBooked = ride.booked;
   const departure = new Date(ride.departureTime);
   const date = departure.toLocaleDateString(undefined, {
     weekday: 'short', month: 'short', day: 'numeric',
@@ -20,9 +20,10 @@ const RideCard = ({ ride, onBook }) => {
     hour: '2-digit', minute: '2-digit',
   });
 
-  const handleBook = () => {
-    onBook(ride._id);
-    setIsBooked(true);
+  const handleBook = async () => {
+    setIsBooking(true);
+    await onBook(ride._id);
+    setIsBooking(false);
   };
 
   return (
@@ -30,13 +31,13 @@ const RideCard = ({ ride, onBook }) => {
       <div className="relative h-48 overflow-hidden">
         <div className="absolute inset-0 bg-gradient-brand opacity-0 group-hover:opacity-10 transition-opacity z-10"></div>
         <img
-          src={ride.vehicle.systemImageUrl.replace('/images/', '/')}
+          src={ride.vehicle.systemImageUrl || '/land.png'}
           alt={`${ride.vehicle.bikeName} ${ride.vehicle.bikeModel}`}
           className="w-full h-full object-cover transform group-hover:scale-110 transition-transform duration-500"
           onError={(e) => { e.target.onerror = null; e.target.src = "/land.png"; }}
         />
         <div className="absolute top-4 right-4 bg-white/90 backdrop-blur-sm px-3 py-1 rounded-full text-xs font-bold text-brand-700 shadow-sm z-20">
-          {ride.vehicle.vehicleType}
+          {ride.vehicle.bikeName} {ride.vehicle.bikeModel}
         </div>
       </div>
 
@@ -64,7 +65,7 @@ const RideCard = ({ ride, onBook }) => {
           <div className="flex justify-between items-center text-sm">
             <span className="text-gray-500 flex items-center">
               <svg className="w-4 h-4 mr-1.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path></svg>
-              Rider
+              Driver
             </span>
             <span className="font-medium text-gray-900 flex items-center">
               {ride.driver.name}
@@ -94,13 +95,10 @@ const RideCard = ({ ride, onBook }) => {
           </div>
           <button
             onClick={handleBook}
-            disabled={isBooked || ride.availableSeats === 0}
-            className={`btn-primary px-6 py-2 text-sm ${isBooked || ride.availableSeats === 0
-              ? 'bg-gray-300 text-gray-500 shadow-none cursor-not-allowed hover:bg-gray-300'
-              : ''
-              }`}
+            disabled={isBooked || isBooking || ride.availableSeats === 0}
+            className="btn-primary px-6 py-2 text-sm disabled:bg-gray-200 disabled:text-gray-600 disabled:shadow-none disabled:cursor-not-allowed"
           >
-            {isBooked ? 'Booked' : (ride.availableSeats === 0 ? 'Full' : 'Book Now')}
+            {isBooked ? 'Booked' : isBooking ? 'Booking...' : ride.availableSeats === 0 ? 'Full' : 'Book Now'}
           </button>
         </div>
       </div>
@@ -111,151 +109,81 @@ const RideCard = ({ ride, onBook }) => {
 
 // --- Main UserDashboard Page ---
 function UserDashboard() {
-  const [rides, setRides] = useState([]);
   const [activeRide, setActiveRide] = useState(null);
+  const [rides, setRides] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
-  const [searchParams, setSearchParams] = useState({ start: '', destination: '' });
+  const [filters, setFilters] = useState({ start: '', destination: '' });
+  const [requestsVersion, setRequestsVersion] = useState(0);
+  const previousRide = useRef(null);
 
+  // Shows a ride and tells the passenger what changed since the last look.
+  const showRide = (ride) => {
+    const before = previousRide.current;
+    previousRide.current = ride;
+    setActiveRide(ride);
+    if (before?._id === ride?._id && before?.status === ride?.status) return;
 
-  useEffect(() => {
-    fetchInitialData();
-    // Poll for status updates (backup)
-    const interval = setInterval(() => {
-      checkActiveRide();
-    }, 5000);
-    return () => clearInterval(interval);
-  }, []);
-
-  // Real-time Status Updates via Socket
-  useEffect(() => {
-    if (activeRide && activeRide._id) {
-      const socket = io(API_URL.replace('/api', ''), {
-        path: '/socket.io',
-        transports: ['websocket', 'polling']
-      });
-
-      socket.emit('join_ride', activeRide._id);
-
-      socket.on('ride_updated', (updatedRide) => {
-        console.log('Real-time update received:', updatedRide);
-        setActiveRide(updatedRide);
-      });
-
-      return () => socket.disconnect();
-    }
-  }, [activeRide?._id]);
-
-  const fetchInitialData = async () => {
-    await checkActiveRide();
-    // If we don't have an active ride, we could fetch available rides (but let's wait for search)
-    setLoading(false);
-  }
+    setRequestsVersion((v) => v + 1);
+    if (before?.status === 'in_progress' && !ride) toast('Ride completed. You can rate your driver in My Rides.');
+    if (before?.status === 'pending' && ride?.status === 'accepted') toast(`${ride.driver?.name} accepted your ride!`);
+    if (before?.status === 'accepted' && ride?.status === 'pending') toast('Your driver had to leave this ride. We are looking for another one.');
+  };
 
   const checkActiveRide = async () => {
     try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${API_URL}/rides/requests/current`, {
-        headers: { 'x-auth-token': token }
-      });
-
-      if (res.data) {
-        setActiveRide(res.data);
-        // If we have an active ride, we don't need the list of searchable rides
-      } else {
-        if (activeRide) setActiveRide(null); // Clear if it was set
-      }
-    } catch (err) {
-      console.error("Error checking active ride:", err);
+      showRide((await api.get('/rides/requests/current')).data);
+    } catch {
+      // Keep showing what we have. The next refresh tries again.
     }
   };
+  useLive(['ride_updated'], checkActiveRide);
 
-  // Only fetch available rides if not in active ride
-  useEffect(() => {
-    if (!activeRide) {
-      const fetchRides = async () => {
-        try {
-          setLoading(true);
-          const res = await axios.get(`${API_URL}/rides/search`, {
-            params: {
-              start: searchParams.start,
-              destination: searchParams.destination,
-            }
-          });
-          setRides(res.data);
-        } catch (err) {
-          console.error(err);
-          setError('Failed to load available rides.');
-        } finally {
-          setLoading(false);
-        }
-      };
-      fetchRides();
+  const searchRides = async (params) => {
+    setLoading(true);
+    setError('');
+    try {
+      setRides((await api.get('/rides/search', { params })).data);
+    } catch (err) {
+      setError(errorMessage(err, 'Failed to load available rides.'));
+    } finally {
+      setLoading(false);
     }
-  }, [searchParams, activeRide]);
+  };
+  useEffect(() => {
+    searchRides({});
+  }, []);
 
   const handleBookRide = async (rideId) => {
-    // Existing logic for "Shared Ride" booking
-    // ... (Your existing booking logic)
-    setError('');
-    setSuccess('');
     try {
-      const res = await axios.post(`${API_URL}/bookings/create/${rideId}`);
-      setSuccess(res.data.message);
-      setRides(prevRides =>
-        prevRides.map(ride =>
-          ride._id === rideId
-            ? { ...ride, availableSeats: ride.availableSeats - 1 }
-            : ride
-        )
-      );
+      toast((await api.post(`/bookings/create/${rideId}`)).data.message);
+      setRides((prev) => prev.map((ride) => (
+        ride._id === rideId ? { ...ride, availableSeats: ride.availableSeats - 1, booked: true } : ride
+      )));
     } catch (err) {
-      if (err.response && err.response.data) {
-        setError(err.response.data.message);
-      } else {
-        setError('Booking failed. Please try again.');
-      }
+      toast(errorMessage(err, 'Booking failed. Please try again.'), 'error');
+      searchRides(filters);
     }
   };
 
   const handleReachedDestination = async () => {
-    if (!activeRide) return;
     try {
-      const token = localStorage.getItem('token');
-      const res = await axios.put(`${API_URL}/rides/request/${activeRide._id}/passenger-reach`, {}, {
-        headers: { 'x-auth-token': token }
-      });
-
-      const updatedRide = res.data;
-      setActiveRide(updatedRide);
-
-      if (updatedRide.status === 'completed') {
-        alert("You have arrived! Ride completed.");
-        setActiveRide(null);
-        // Refresh view
-      }
+      const ride = (await api.put(`/rides/request/${activeRide._id}/passenger-reach`)).data;
+      showRide(ride.status === 'completed' ? null : ride);
     } catch (err) {
-      console.error(err);
-      alert('Failed to update status.');
+      toast(errorMessage(err, 'Failed to update status.'), 'error');
     }
-  }
+  };
 
   const handleCancelRequest = async () => {
-    if (!activeRide) return;
-    if (!window.confirm("Are you sure you want to cancel this ride request?")) return;
-
+    if (!window.confirm('Are you sure you want to cancel this ride request?')) return;
     try {
-      const token = localStorage.getItem('token');
-      await axios.put(`${API_URL}/rides/request/${activeRide._id}/cancel`, {}, {
-        headers: { 'x-auth-token': token }
-      });
-      // Socket will handle the update, but we can optimistically clear it or wait
-      setActiveRide(null); // Clear immediately for better UX
-      alert('Ride request cancelled.');
+      await api.put(`/rides/request/${activeRide._id}/cancel`);
+      toast('Ride request cancelled.');
+      showRide(null);
     } catch (err) {
-      console.error(err);
-      alert(err.response?.data?.message || 'Failed to cancel request.');
+      toast(errorMessage(err, 'Failed to cancel request.'), 'error');
+      checkActiveRide();
     }
   };
 
@@ -265,28 +193,22 @@ function UserDashboard() {
       <div className="w-full max-w-7xl mx-auto animate-fade-in p-6">
         <div className="mb-8">
           <h1 className="text-3xl font-heading font-bold text-gray-900">Current Ride</h1>
-          <p className="text-gray-500 mt-1">You are currently on a ride.</p>
+          <p className="text-gray-500 mt-1">
+            {activeRide.status === 'accepted' ? 'Your driver is on the way to the pick-up point.' : 'You are on your way.'}
+          </p>
         </div>
 
         <div className="bg-white rounded-2xl shadow-xl overflow-hidden border border-gray-100">
-          {/* Header / Map Placeholder */}
-
-          <div className="h-48 bg-gray-200 relative">
-            {/* Leaflet map could go here */}
-            <div className="absolute inset-0 flex items-center justify-center text-gray-400 font-bold text-lg">
-              Map View (Tracking...)
-            </div>
-            <div className="absolute bottom-4 left-6 bg-white/90 backdrop-blur px-4 py-1.5 rounded-full shadow-lg text-sm font-bold text-blue-600">
-              {activeRide.status === 'in_progress' ? 'En Route' : (activeRide.status === 'accepted' ? 'Driver Arriving' : 'Arriving')}
-            </div>
+          <div className="bg-brand-600 text-white px-8 py-4 font-bold">
+            {activeRide.status === 'in_progress' ? 'En Route' : 'Driver Arriving'}
           </div>
 
           {/* PIN Display for Passenger */}
           {activeRide.status === 'accepted' && (
-            <div className="bg-blue-600 text-white p-6 text-center">
+            <div className="bg-blue-700 text-white p-6 text-center">
               <p className="text-blue-100 uppercase text-xs font-bold tracking-widest mb-1">Ride Start PIN</p>
               <div className="text-5xl font-mono font-bold tracking-[0.2em]">{activeRide.verificationPin}</div>
-              <p className="text-blue-200 text-sm mt-2">Give this code to the driver to start the ride.</p>
+              <p className="text-blue-200 text-sm mt-2">Check the bike below, then read this code to the driver to start the ride.</p>
             </div>
           )}
 
@@ -304,8 +226,10 @@ function UserDashboard() {
                   )}
 
                   <div className="flex items-center text-sm text-gray-500 mt-1">
-                    <span className="font-semibold text-gray-700 mr-2">{activeRide.vehicle?.bikeName}</span>
-                    <span className="bg-gray-100 px-2 py-0.5 rounded text-xs">{activeRide.vehicle?.plateNumber}</span>
+                    <span className="font-semibold text-gray-700 mr-2">
+                      {[activeRide.vehicle?.color, activeRide.vehicle?.bikeName, activeRide.vehicle?.bikeModel].filter(Boolean).join(' ')}
+                    </span>
+                    <span className="bg-gray-100 text-gray-800 px-2 py-0.5 rounded text-xs font-bold">{activeRide.vehicle?.registrationNumber}</span>
                   </div>
                 </div>
               </div>
@@ -337,7 +261,7 @@ function UserDashboard() {
               {activeRide.passengerReached ? (
                 <div className="bg-yellow-50 border-l-4 border-yellow-400 p-4 text-yellow-700">
                   <p className="font-bold">You have confirmed arrival.</p>
-                  <p>Waiting for driver to end the ride.</p>
+                  <p>Waiting for driver to end the ride. It ends by itself after 30 minutes.</p>
                 </div>
               ) : (
                 activeRide.driverEnded && (
@@ -350,16 +274,22 @@ function UserDashboard() {
             </div>
 
             {/* Action Button */}
-            <button
-              onClick={handleReachedDestination}
-              disabled={activeRide.passengerReached}
-              className={`w-full py-4 rounded-xl font-bold text-lg shadow-lg transition-all duration-300 ${activeRide.passengerReached
-                ? 'bg-gray-200 text-gray-500 cursor-not-allowed'
-                : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white transform hover:-translate-y-1'
-                }`}
-            >
-              {activeRide.passengerReached ? 'Waiting for Driver...' : 'Reached Destination'}
-            </button>
+            {activeRide.status === 'accepted' ? (
+              <button onClick={handleCancelRequest} className="w-full py-3 rounded-xl font-bold text-red-700 border border-red-200 hover:bg-red-50 transition-colors">
+                Cancel Ride
+              </button>
+            ) : (
+              <button
+                onClick={handleReachedDestination}
+                disabled={activeRide.passengerReached}
+                className={`w-full py-4 rounded-xl font-bold text-lg shadow-lg transition-all duration-300 ${activeRide.passengerReached
+                  ? 'bg-gray-200 text-gray-600 cursor-not-allowed'
+                  : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white transform hover:-translate-y-1'
+                  }`}
+              >
+                {activeRide.passengerReached ? 'Waiting for Driver...' : 'Reached Destination'}
+              </button>
+            )}
 
             {/* --- Chat Component --- */}
             <div className="mt-8 h-96">
@@ -374,25 +304,25 @@ function UserDashboard() {
 
 
   return (
-    <div className="w-full max-w-7xl mx-auto animate-fade-in relative min-h-screen">
+    <div className="w-full max-w-7xl mx-auto animate-fade-in relative">
 
       <div className="mb-8">
         <h1 className="text-3xl font-heading font-bold text-gray-900">
-          Welcome Dashboard
+          Find a Ride
         </h1>
-        <p className="text-gray-500 mt-1">Find and book your next ride easily.</p>
+        <p className="text-gray-500 mt-1">Request a ride now, or book a seat on one that is already planned.</p>
       </div>
 
       {/* If I have a pending request waiting for acceptance, maybe show a status bar? */}
       {activeRide && activeRide.status === 'pending' && (
-        <div className="mb-8 bg-blue-50 border border-blue-200 rounded-xl p-6 flex flex-col md:flex-row items-center justify-between animate-pulse">
+        <div className="mb-8 bg-blue-50 border border-blue-200 rounded-xl p-6 flex flex-col md:flex-row items-center justify-between">
           <div className="flex items-center gap-4 mb-4 md:mb-0">
             <div className="w-12 h-12 rounded-full bg-blue-100 flex items-center justify-center">
               <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
             </div>
             <div>
               <h3 className="font-bold text-blue-900 text-lg">Looking for a driver...</h3>
-              <p className="text-blue-700">We are connecting you with nearby drivers.</p>
+              <p className="text-blue-700">Drivers can see your request. You will be told as soon as one accepts.</p>
             </div>
           </div>
           <div className="text-right">
@@ -407,28 +337,38 @@ function UserDashboard() {
         </div>
       )}
 
-      {/* --- Search Form (Only if not pending?) --- */}
-      {/* existing logic... if pending, maybe hide form or keep it? user might want to submit another? usually 1 request at a time */}
+      {/* Only one request at a time, so the form is hidden while one is open */}
       {!activeRide && (
         <div className="card mb-10 border-none shadow-brand-500/10 shadow-lg relative overflow-hidden p-6">
           <div className="absolute top-0 right-0 w-64 h-64 bg-brand-50/50 rounded-full blur-3xl -z-10 transform translate-x-12 -translate-y-12"></div>
           <h2 className="text-2xl font-bold font-heading text-brand-900 mb-6 flex items-center">
             <svg className="w-6 h-6 mr-2 text-brand-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
-            Find a Ride
+            Request a Ride Now
           </h2>
           <RideRequestForm />
         </div>
       )}
 
-      {activeRide && <MyRideRequests />} {/* Show list but maybe minimized? */}
-      {!activeRide && <MyRideRequests />}
-
+      <div className="mb-10">
+        <MyRideRequests version={requestsVersion} onChange={checkActiveRide} />
+      </div>
 
       {!activeRide && (
         <>
           <h2 className="text-xl font-bold font-heading text-gray-800 mb-6 border-l-4 border-brand-500 pl-3">
             Available Shared Rides
           </h2>
+
+          <form
+            onSubmit={(e) => { e.preventDefault(); searchRides(filters); }}
+            className="flex flex-col sm:flex-row gap-3 mb-6"
+          >
+            <input className="input-field" placeholder="From" aria-label="From" maxLength={100}
+              value={filters.start} onChange={(e) => setFilters({ ...filters, start: e.target.value })} />
+            <input className="input-field" placeholder="To" aria-label="To" maxLength={100}
+              value={filters.destination} onChange={(e) => setFilters({ ...filters, destination: e.target.value })} />
+            <button type="submit" className="btn-primary shrink-0">Search</button>
+          </form>
 
           {loading && (
             <div className="flex justify-center py-12">
@@ -440,13 +380,6 @@ function UserDashboard() {
             <div className="p-4 mb-6 bg-red-50 border-l-4 border-red-500 text-red-700 rounded-lg shadow-sm">
               <p className="font-bold">Error</p>
               <p className="text-sm">{error}</p>
-            </div>
-          )}
-
-          {success && (
-            <div className="p-4 mb-6 bg-green-50 border-l-4 border-green-500 text-green-700 rounded-lg shadow-sm">
-              <p className="font-bold">Success</p>
-              <p className="text-sm">{success}</p>
             </div>
           )}
 
@@ -472,9 +405,5 @@ function UserDashboard() {
     </div>
   );
 }
-
-// --- Support Modal Component ---
-
-
 
 export default UserDashboard;

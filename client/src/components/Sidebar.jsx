@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
-import setAuthToken from '../utils/setAuthToken';
+import { clearSession, setMode, useSession } from '../utils/session';
 
 const SidebarLink = ({ to, children }) => (
   <NavLink
@@ -17,25 +17,19 @@ const SidebarLink = ({ to, children }) => (
 );
 
 function Sidebar({ isOpen, onClose, isDesktopOpen = true }) {
-  let user = null;
-  try {
-    user = JSON.parse(localStorage.getItem('user'));
-  } catch (e) {
-    user = {};
-  }
-  // Only 'PASSENGER' or 'DRIVER' as values
-  let activeModeRaw = localStorage.getItem('activeMode') || 'PASSENGER';
-  // FIX: Map old 'USER'/'RIDER' mode to 'PASSENGER'
-  if (activeModeRaw === 'USER' || activeModeRaw === 'RIDER') activeModeRaw = 'PASSENGER';
-  const activeMode = activeModeRaw;
+  const { user, mode: activeMode } = useSession();
+  const isAdmin = user?.role === 'ADMIN';
   const navigate = useNavigate();
 
   const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
-    localStorage.removeItem('activeMode');
-    setAuthToken(null);
-    navigate('/login');
+    clearSession();
+    navigate(isAdmin ? '/admin/login' : '/login');
+  };
+
+  const switchMode = () => {
+    setMode(activeMode === 'DRIVER' ? 'PASSENGER' : 'DRIVER');
+    onClose();
+    navigate('/');
   };
 
   // responsive classes
@@ -43,7 +37,7 @@ function Sidebar({ isOpen, onClose, isDesktopOpen = true }) {
   // Desktop: Controlled by isDesktopOpen (w-72 vs w-0)
   // Mobile: Controlled by isOpen (translate)
 
-  const baseClasses = "bg-brand-900 text-white flex flex-col shadow-xl relative overflow-hidden transition-all duration-300 z-50 h-full fixed lg:static";
+  const baseClasses = "bg-brand-900 text-white flex flex-col shadow-xl overflow-hidden transition-all duration-300 z-50 h-full shrink-0 fixed lg:relative";
 
   // Width & Padding logic
   const desktopStateClasses = isDesktopOpen
@@ -84,34 +78,42 @@ function Sidebar({ isOpen, onClose, isDesktopOpen = true }) {
             </div>
           </Link>
           {/* Close button for mobile */}
-          <button onClick={onClose} className="lg:hidden text-brand-200 hover:text-white">
+          <button onClick={onClose} className="lg:hidden text-brand-200 hover:text-white" aria-label="Close menu">
             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6">
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
         </div>
 
-        {/* Mode Indicator (Non-interactive) */}
-        <div className="mb-6 px-4 py-2 rounded-lg bg-black/20 border border-white/5 data-[closed=true]:hidden">
+        {/* Mode indicator. Approved drivers can switch without logging in again. */}
+        <div className="mb-6 px-4 py-3 rounded-lg bg-black/20 border border-white/5 z-10">
           <p className="text-xs text-brand-300 uppercase font-bold tracking-wider mb-1">Current Mode</p>
           <div className="flex items-center space-x-2">
             <div className={`w-2 h-2 rounded-full ${activeMode === 'DRIVER' ? 'bg-green-500' : 'bg-brand-400'}`}></div>
             <span className="text-sm font-semibold text-white">
-              {activeMode === 'DRIVER' ? 'Driver' : 'Passenger'}
+              {isAdmin ? 'Administrator' : activeMode === 'DRIVER' ? 'Driver' : 'Passenger'}
             </span>
           </div>
+          {!isAdmin && user?.isRider && (
+            <button
+              onClick={switchMode}
+              className="mt-3 w-full rounded-md bg-white/10 hover:bg-white/20 px-3 py-2 text-xs font-semibold text-white transition-colors"
+            >
+              Switch to {activeMode === 'DRIVER' ? 'Passenger' : 'Driver'}
+            </button>
+          )}
         </div>
 
 
 
-        <nav className="flex-1 space-y-2 z-10 overflow-y-auto">
+        <nav className="flex-1 space-y-2 z-10 overflow-y-auto" onClick={onClose}>
           <div className="text-xs font-bold text-brand-400 uppercase tracking-wider mb-2 px-4">Menu</div>
 
           {/* Profile Link for all roles */}
           <SidebarLink to="/profile">My Profile</SidebarLink>
 
           {/* Links for PASSENGER Mode */}
-          {activeMode === 'PASSENGER' && (
+          {!isAdmin && activeMode === 'PASSENGER' && (
             <>
               <SidebarLink to="/dashboard">
                 <span className="flex items-center">
@@ -120,8 +122,6 @@ function Sidebar({ isOpen, onClose, isDesktopOpen = true }) {
                 </span>
               </SidebarLink>
               <SidebarLink to="/my-rides">My Rides</SidebarLink>
-
-              <SidebarLink to="/chat">Chat</SidebarLink>
 
               {!user?.isRider && (
                 <SidebarLink to="/become-rider">
@@ -132,16 +132,16 @@ function Sidebar({ isOpen, onClose, isDesktopOpen = true }) {
           )}
 
           {/* Links for DRIVER Mode */}
-          {activeMode === 'DRIVER' && (
+          {!isAdmin && activeMode === 'DRIVER' && (
             <>
               <SidebarLink to="/driver/dashboard">Driver Requests (Dashboard)</SidebarLink>
               <SidebarLink to="/rider/create-ride">Offer a Ride</SidebarLink>
             </>
           )}
 
-          {user?.role === 'ADMIN' && (
+          {isAdmin && (
             <>
-              <SidebarLink to="/admin/dashboard">Pending Approvals</SidebarLink>
+              <SidebarLink to="/admin/dashboard">Admin Dashboard</SidebarLink>
             </>
           )}
 

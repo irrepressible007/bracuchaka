@@ -1,133 +1,100 @@
 // client/src/pages/BecomeDriverPage.jsx
 
 import React, { useState } from 'react';
-import axios from 'axios';
+import { useNavigate } from 'react-router-dom';
+import FormField from '../components/FormField';
+import api, { errorMessage } from '../utils/api';
+import { useLive } from '../utils/live';
+import { setMode, updateUser } from '../utils/session';
 
-const API_URL = '/api';
+const EMPTY = { bikeName: '', bikeModel: '', modelYear: '', color: '', registrationNumber: '', licenseNumber: '' };
 
 function BecomeDriverPage() {
-  const [formData, setFormData] = useState({
-    bikeName: '',
-    bikeModel: '',
-    modelYear: '',
-    color: '',
-    registrationNumber: '',
-    licenseNumber: '',
-  });
-
+  const [vehicle, setVehicle] = useState(undefined); // undefined: loading, null: not applied yet
+  const [formData, setFormData] = useState(EMPTY);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const navigate = useNavigate();
 
-  const {
-    bikeName,
-    bikeModel,
-    modelYear,
-    color,
-    registrationNumber,
-    licenseNumber
-  } = formData;
+  useLive(['account_changed'], async () => {
+    try {
+      setVehicle((await api.get('/vehicles/mine')).data);
+    } catch (err) {
+      setError(errorMessage(err, 'Failed to load your application.'));
+    }
+  }, 15000);
 
-  const handleChange = (e) => {
-    setFormData({ ...formData, [e.target.name]: e.target.value });
-  };
+  const field = (name) => ({
+    name,
+    value: formData[name],
+    onChange: (e) => setFormData((prev) => ({ ...prev, [name]: e.target.value })),
+    required: true,
+  });
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
     setLoading(true);
-
     try {
-      const apiRes = await axios.post(`${API_URL}/vehicles/register`, formData);
-      setSuccess(apiRes.data.message);
-      setLoading(false);
-
-      // Update local storage to reflect new status immediately
-      const user = JSON.parse(localStorage.getItem('user'));
-      if (user) {
-        user.isRider = true; // Assume instant access for demo or pending status allows viewing dashboard
-        localStorage.setItem('user', JSON.stringify(user));
-        localStorage.setItem('activeMode', 'DRIVER');
-      }
-
-      // Redirect to dashboard after 1.5s
-      setTimeout(() => {
-        window.location.href = '/driver/dashboard';
-      }, 1500);
-
-      setFormData({
-        bikeName: '', bikeModel: '', modelYear: '', color: '',
-        registrationNumber: '', licenseNumber: '',
-      });
-
+      setVehicle((await api.post('/vehicles/register', formData)).data.vehicle);
     } catch (err) {
+      setError(errorMessage(err, 'Submission failed. Please try again.'));
+    } finally {
       setLoading(false);
-      if (err.response && err.response.data) {
-        setError(err.response.data.message);
-      } else {
-        setError('Submission failed. Please try again.');
-      }
-      console.error(err);
     }
   };
 
+  const startDriving = () => {
+    updateUser({ isRider: true }); // approved by the server, which is what isVerified means
+    setMode('DRIVER');
+    navigate('/driver/dashboard');
+  };
+
+  if (vehicle === undefined && !error) {
+    return <div className="p-8 text-center text-gray-500">Loading...</div>;
+  }
+
+  if (vehicle) {
+    return (
+      <div className="card shadow-lg max-w-2xl mx-auto">
+        <h1 className="text-3xl mb-4">{vehicle.isVerified ? 'You are approved to drive' : 'Your application is being reviewed'}</h1>
+        <p className="text-gray-600 mb-6">
+          {vehicle.isVerified
+            ? 'You can now accept ride requests and offer rides.'
+            : 'An admin will check your details. This page updates by itself when they decide, and you can keep booking rides in the meantime.'}
+        </p>
+        <dl className="grid grid-cols-2 gap-4 bg-surface-50 rounded-lg p-4 text-sm mb-6">
+          <div><dt className="text-gray-500">Bike</dt><dd className="font-semibold">{vehicle.bikeName} {vehicle.bikeModel} ({vehicle.modelYear})</dd></div>
+          <div><dt className="text-gray-500">Registration</dt><dd className="font-semibold">{vehicle.registrationNumber}</dd></div>
+        </dl>
+        {vehicle.isVerified && <button onClick={startDriving} className="btn-primary">Start Driving</button>}
+      </div>
+    );
+  }
+
   return (
-    <div className="bg-white p-8 rounded-lg shadow-lg max-w-2xl mx-auto">
-      <h1 className="text-3xl font-bold mb-6 text-gray-800">
-        Become a Driver
-      </h1>
-      <p className="mb-6 text-gray-600">
-        Submit your vehicle and license details for approval.
-      </p>
+    <div className="card shadow-lg max-w-2xl mx-auto">
+      <h1 className="text-3xl mb-2">Become a Driver</h1>
+      <p className="mb-6 text-gray-600">Submit your vehicle and license details for approval.</p>
 
       <form onSubmit={handleSubmit} className="space-y-6">
-        {/* Messages */}
-        {error && <div className="p-3 bg-red-100 border border-red-400 text-red-700 rounded-md">{error}</div>}
-        {success && <div className="p-3 bg-green-100 border border-green-400 text-green-700 rounded-md">{success}</div>}
+        {error && <div className="p-3 bg-red-100 border border-red-400 text-red-700 rounded-md" role="alert">{error}</div>}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <InputField label="Bike Name (e.g., Honda)" name="bikeName" value={bikeName} onChange={handleChange} required />
-          <InputField label="Bike Model (e.g., Hornet 160R)" name="bikeModel" value={bikeModel} onChange={handleChange} required />
-          <InputField label="Model Year" name="modelYear" value={modelYear} onChange={handleChange} type="number" placeholder="e.g., 2023" required />
-          <InputField label="Color" name="color" value={color} onChange={handleChange} required />
-          <InputField label="Registration Number" name="registrationNumber" value={registrationNumber} onChange={handleChange} required />
-          <InputField label="Driver's License Number" name="licenseNumber" value={licenseNumber} onChange={handleChange} required />
+          <FormField label="Bike Name" placeholder="e.g., Honda" maxLength={60} {...field('bikeName')} />
+          <FormField label="Bike Model" placeholder="e.g., Hornet 160R" maxLength={60} {...field('bikeModel')} />
+          <FormField label="Model Year" type="number" placeholder="e.g., 2023" min="1980" max={new Date().getFullYear() + 1} {...field('modelYear')} />
+          <FormField label="Color" maxLength={30} {...field('color')} />
+          <FormField label="Registration Number" maxLength={40} {...field('registrationNumber')} />
+          <FormField label="Driver's License Number" maxLength={40} {...field('licenseNumber')} />
         </div>
 
-        <div>
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full flex justify-center py-3 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:bg-gray-400"
-          >
-            {loading ? 'Submitting...' : 'Submit for Approval'}
-          </button>
-        </div>
+        <button type="submit" disabled={loading} className="w-full btn-primary disabled:opacity-60">
+          {loading ? 'Submitting...' : 'Submit for Approval'}
+        </button>
       </form>
     </div>
   );
 }
-
-// Helper component for form inputs
-const InputField = ({ label, name, value, onChange, ...props }) => (
-  <div>
-    <label
-      htmlFor={name}
-      className="block text-sm font-medium text-gray-700"
-    >
-      {label}
-    </label>
-    <input
-      type="text"
-      id={name}
-      name={name}
-      value={value}
-      onChange={onChange}
-      className="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
-      {...props}
-    />
-  </div>
-);
 
 export default BecomeDriverPage;

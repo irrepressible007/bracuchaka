@@ -1,11 +1,7 @@
 // client/src/config.js
-// In production (Vercel), we use relative path '/api' which is rewritten by vercel.json
-// In development, we use the full localhost URL
+// The API is served from the same address as the site: Vercel routes /api to it
+// in production, and the Vite dev server forwards it (see vite.config.js).
+// Set VITE_API_URL / VITE_SOCKET_URL only when the API runs on another domain.
 
-const isProduction = import.meta.env.MODE === 'production';
-
-export const API_URL = isProduction
-    ? '/api'
-    : 'http://localhost:5001/api';
-
-export default API_URL;
+export const API_URL = import.meta.env.VITE_API_URL || '/api';
+export const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || undefined;
