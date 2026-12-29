@@ -10,6 +10,10 @@ const EmergencyAlertSchema = new mongoose.Schema({
         type: String,
         default: 'Unknown Location',
     },
+    ride: { // The ride the user was on, if any
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'RideRequest',
+    },
     status: {
         type: String,
         enum: ['ACTIVE', 'RESOLVED'],

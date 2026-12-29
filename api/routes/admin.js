@@ -1,205 +1,181 @@
 // api/routes/admin.js
-
 const express = require('express');
-const router = express.Router();
-const Vehicle = require('../models/Vehicle');
-const User = require('../models/User');
+const bcrypt = require('bcryptjs');
 const Complaint = require('../models/Complaint');
+const EmergencyAlert = require('../models/EmergencyAlert');
 const RideRequest = require('../models/RideRequest');
+const User = require('../models/User');
+const Vehicle = require('../models/Vehicle');
 const { auth, authorize } = require('../middleware/auth');
+const { HttpError } = require('../middleware/errors');
+const { validate, text, password, idParams, z } = require('../middleware/validate');
+const closeActivity = require('../utils/closeActivity');
+const realtime = require('../realtime');
 
+const router = express.Router();
 
-// ... (your existing get '/pending-vehicles' route is fine) ...
-router.get('/pending-vehicles', [auth, authorize(['ADMIN'])], async (req, res) => {
-  try {
-    const vehicles = await Vehicle.find({ isVerified: false })
-      .populate('owner', 'name email');
-    res.json(vehicles);
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).send('Server Error');
-  }
+// Every route in this file is for admins only.
+router.use(auth, authorize(['ADMIN']));
+
+const byId = validate({ params: idParams('id') });
+const byVehicle = validate({ params: idParams('vehicleId') });
+const LIVE = { status: { $in: ['accepted', 'in_progress'] } };
+
+// --- Overview ---
+router.get('/stats', async (req, res) => {
+  const [totalUsers, activeRides, pendingVehicles, pendingComplaints, activeEmergencies] = await Promise.all([
+    User.countDocuments(),
+    RideRequest.countDocuments(LIVE),
+    Vehicle.countDocuments({ isVerified: false }),
+    Complaint.countDocuments({ status: 'pending' }),
+    EmergencyAlert.countDocuments({ status: 'ACTIVE' }),
+  ]);
+  res.json({ totalUsers, activeRides, pendingVehicles, pendingComplaints, activeEmergencies });
 });
 
-
-// --- UPDATED LOGIC ---
-// @route   PUT /api/admin/approve-vehicle/:vehicleId
-// @desc    Approve a vehicle and update user's RIDER permission
-// @access  Private (Admin only)
-router.put('/approve-vehicle/:vehicleId', [auth, authorize(['ADMIN'])], async (req, res) => {
-  try {
-    const vehicleId = req.params.vehicleId;
-
-    // 1. Find the vehicle and update it
-    const vehicle = await Vehicle.findByIdAndUpdate(
-      vehicleId,
-      { isVerified: true },
-      { new: true }
-    );
-    if (!vehicle) {
-      return res.status(404).json({ message: 'Vehicle not found' });
-    }
-
-    // 2. Find the owner and set isRider to true
-    //    We are NOT changing their role anymore.
-    const user = await User.findByIdAndUpdate(
-      vehicle.owner,
-      { isRider: true }, // This is the new logic
-      { new: true }
-    );
-    if (!user) {
-      return res.status(404).json({ message: 'User not found' });
-    }
-
-    res.json({ message: 'Vehicle approved. User is now a verified RIDER.', vehicle });
-
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).send('Server Error');
-  }
+router.get('/live-rides', async (req, res) => {
+  const rides = await RideRequest.find(LIVE)
+    .populate('driver', 'name email phone')
+    .populate('requester', 'name email phone')
+    .populate('vehicle', 'bikeName registrationNumber')
+    .sort({ updatedAt: -1 })
+    .limit(200);
+  res.json(rides);
 });
 
-// --- NEW ROUTES ---
-
-// 1. User Management
-// GET all users
-router.get('/users', [auth, authorize(['ADMIN'])], async (req, res) => {
-  try {
-    const users = await User.find().select('-password').sort({ createdAt: -1 });
-    res.json(users);
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).send('Server Error');
-  }
+// --- Emergencies ---
+router.get('/emergencies', async (req, res) => {
+  const alerts = await EmergencyAlert.find()
+    .populate('user', 'name email phone')
+    .populate('resolvedBy', 'name')
+    .populate({
+      path: 'ride',
+      select: 'startLocation destination requester driver vehicle status',
+      populate: [
+        { path: 'requester', select: 'name phone' },
+        { path: 'driver', select: 'name phone' },
+        { path: 'vehicle', select: 'bikeName color registrationNumber' },
+      ],
+    })
+    .sort({ status: 1, createdAt: -1 }) // ACTIVE sorts before RESOLVED
+    .limit(200);
+  res.json(alerts);
 });
 
-// PUT Block/Unblock User
-router.put('/users/:id/block', [auth, authorize(['ADMIN'])], async (req, res) => {
-  try {
-    const user = await User.findById(req.params.id);
-    if (!user) return res.status(404).json({ message: 'User not found' });
-
-    user.isBlocked = !user.isBlocked; // Toggle
-    await user.save();
-    res.json({ message: `User ${user.isBlocked ? 'blocked' : 'unblocked'}`, user });
-  } catch (err) {
-    console.error(err.message);
-  }
+router.put('/emergencies/:id/resolve', byId, async (req, res) => {
+  const alert = await EmergencyAlert.findByIdAndUpdate(
+    req.valid.params.id,
+    { $set: { status: 'RESOLVED', resolvedBy: req.user.id } },
+    { returnDocument: 'after' }
+  );
+  if (!alert) throw new HttpError(404, 'Alert not found');
+  res.json(alert);
 });
 
-// DELETE User
-router.delete('/users/:id', [auth, authorize(['ADMIN'])], async (req, res) => {
-  try {
-    await User.findByIdAndDelete(req.params.id);
-    res.json({ message: 'User deleted' });
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).send('Server Error');
-  }
+// --- Vehicles ---
+router.get('/pending-vehicles', async (req, res) => {
+  res.json(await Vehicle.find({ isVerified: false }).populate('owner', 'name email phone').sort({ createdAt: 1 }));
 });
 
-// 2. Complaints
-router.get('/complaints', [auth, authorize(['ADMIN'])], async (req, res) => {
-  try {
-    const complaints = await Complaint.find()
-      .populate('submittedBy', 'name email')
-      .populate('reportedUser', 'name email')
-      .sort({ createdAt: -1 });
-    res.json(complaints);
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).send('Server Error');
-  }
+router.put('/approve-vehicle/:vehicleId', byVehicle, async (req, res) => {
+  const vehicle = await Vehicle.findById(req.valid.params.vehicleId);
+  if (!vehicle) throw new HttpError(404, 'Vehicle not found');
+
+  // Owner first: a vehicle must never end up approved for a missing account.
+  const owner = await User.findByIdAndUpdate(vehicle.owner, { $set: { isRider: true } });
+  if (!owner) throw new HttpError(404, 'The owner of this vehicle no longer exists');
+  vehicle.isVerified = true;
+  await vehicle.save();
+
+  realtime.addDriver(owner.id);
+  realtime.toUsers([owner.id], 'account_changed');
+  res.json({ message: 'Vehicle approved. The owner can now drive.', vehicle });
 });
 
-router.put('/complaints/:id/resolve', [auth, authorize(['ADMIN'])], async (req, res) => {
-  try {
-    const complaint = await Complaint.findByIdAndUpdate(req.params.id, { status: 'resolved' }, { new: true });
-    res.json(complaint);
-  } catch (err) {
-    console.error(err.message);
-  }
+router.put('/reject-vehicle/:vehicleId', byVehicle, async (req, res) => {
+  const vehicle = await Vehicle.findOneAndDelete({ _id: req.valid.params.vehicleId, isVerified: false });
+  if (!vehicle) throw new HttpError(404, 'No pending application found');
+  realtime.toUsers([vehicle.owner], 'account_changed');
+  res.json({ message: 'Vehicle application rejected and removed.' });
 });
 
-// 3. Stats (Overview)
-router.get('/stats', [auth, authorize(['ADMIN'])], async (req, res) => {
-  try {
-    const totalUsers = await User.countDocuments();
-    const activeRides = await RideRequest.countDocuments({ status: { $in: ['accepted', 'in_progress'] } });
-    const pendingVehicles = await Vehicle.countDocuments({ isVerified: false });
-    // const pendingComplaints = await Complaint.countDocuments({ status: 'pending' });
-
-    res.json({
-      totalUsers,
-      activeRides,
-      pendingVehicles,
-      pendingComplaints: 0 // placeholder if no complaints yet
-    });
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).send('Server Error');
-  }
+// --- Users ---
+router.get('/users', async (req, res) => {
+  res.json(
+    await User.find()
+      .select('name email phone role isRider isBlocked profilePhotoUrl createdAt')
+      .sort({ createdAt: -1 })
+  );
 });
 
-// 4. Live Rides (Overview Table)
-router.get('/live-rides', [auth, authorize(['ADMIN'])], async (req, res) => {
-  try {
-    const rides = await RideRequest.find({ status: { $in: ['accepted', 'in_progress'] } })
-      .populate('driver', 'name email phone')
-      .populate('requester', 'name email phone')
-      .populate('vehicle', 'bikeName plateNumber')
-      .sort({ updatedAt: -1 });
-    res.json(rides);
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).send('Server Error');
+const notMyself = (req, res, next) =>
+  req.valid.params.id === req.user.id
+    ? next(new HttpError(400, 'You cannot do this to your own account.'))
+    : next();
+
+router.put('/users/:id/block', byId, notMyself, async (req, res) => {
+  const user = await User.findById(req.valid.params.id).select('name isBlocked');
+  if (!user) throw new HttpError(404, 'User not found');
+  user.isBlocked = !user.isBlocked;
+  await user.save();
+  if (user.isBlocked) {
+    await closeActivity(user.id);
+    realtime.disconnectUser(user.id);
   }
+  res.json({ message: `User ${user.isBlocked ? 'blocked' : 'unblocked'}`, user });
 });
 
-// 2b. Reject Vehicle
-router.put('/reject-vehicle/:vehicleId', [auth, authorize(['ADMIN'])], async (req, res) => {
-  try {
-    const vehicleId = req.params.vehicleId;
-    await Vehicle.findByIdAndDelete(vehicleId);
-    res.json({ message: 'Vehicle application rejected and removed.' });
-
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).send('Server Error');
-  }
+router.delete('/users/:id', byId, notMyself, async (req, res) => {
+  const user = await User.findByIdAndDelete(req.valid.params.id);
+  if (!user) throw new HttpError(404, 'User not found');
+  await closeActivity(user.id);
+  await Vehicle.deleteMany({ owner: user._id });
+  await User.updateMany({ blockedUsers: user._id }, { $pull: { blockedUsers: user._id } });
+  realtime.disconnectUser(user.id);
+  res.json({ message: 'User deleted' });
 });
 
-// 5. Create New Admin
-// STRICT: Only Super Admin can do this
-router.post('/create-admin', [auth, authorize(['ADMIN'])], async (req, res) => {
-  const { name, username, password } = req.body;
-
-  try {
-    // Check if username (stored as email) already exists
-    let user = await User.findOne({ email: username });
-    if (user) {
-      return res.status(400).json({ message: 'Admin username already exists' });
-    }
-
-    user = new User({
+router.post(
+  '/create-admin',
+  validate({
+    body: z.object({
+      name: text('Name', 80, 2),
+      username: text('Username', 100, 3).toLowerCase().regex(/^\S+$/, 'Username cannot contain spaces'),
+      password: password(12),
+    }),
+  }),
+  async (req, res) => {
+    const { name, username } = req.valid.body;
+    if (await User.exists({ email: username })) throw new HttpError(400, 'Admin username already exists');
+    const user = await User.create({
       name,
-      email: username, // Storing username in email field
-      password,
+      email: username, // the username is stored in the email field
+      password: await bcrypt.hash(req.valid.body.password, 12),
       role: 'ADMIN',
-      isRider: false
     });
-
-    const bcrypt = require('bcryptjs');
-    const salt = await bcrypt.genSalt(10);
-    user.password = await bcrypt.hash(password, salt);
-
-    await user.save();
-    res.json({ message: 'New Admin created successfully', user: { id: user.id, name: user.name, username: user.email } });
-
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).send('Server Error');
+    console.log(`Admin ${req.user.id} created admin ${user.id}`);
+    res.status(201).json({ message: 'New Admin created successfully', user: { id: user.id, name, username } });
   }
+);
+
+// --- Support tickets ---
+router.get('/complaints', async (req, res) => {
+  const complaints = await Complaint.find()
+    .populate('submittedBy', 'name email')
+    .populate('reportedUser', 'name email')
+    .sort({ createdAt: -1 })
+    .limit(300);
+  res.json(complaints);
+});
+
+router.put('/complaints/:id/resolve', byId, async (req, res) => {
+  const complaint = await Complaint.findByIdAndUpdate(
+    req.valid.params.id,
+    { $set: { status: 'resolved' } },
+    { returnDocument: 'after' }
+  );
+  if (!complaint) throw new HttpError(404, 'Ticket not found');
+  res.json(complaint);
 });
 
 module.exports = router;

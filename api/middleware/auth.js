@@ -1,40 +1,61 @@
 // api/middleware/auth.js
-
 const jwt = require('jsonwebtoken');
+const config = require('../config');
+const User = require('../models/User');
 
-function auth(req, res, next) {
-  // 1. Get token from the request header
-  const token = req.header('x-auth-token');
+const signToken = (user) =>
+  jwt.sign(
+    { user: { id: user.id, role: user.role }, v: user.tokenVersion || 0 },
+    config.jwtSecret,
+    { expiresIn: '7d', algorithm: 'HS256' }
+  );
 
-  // 2. Check if token doesn't exist
-  if (!token) {
-    return res.status(401).json({ message: 'No token, authorization denied' });
-  }
+// Turns a token into the *current* user, or null. The account is read from the
+// database every time, so blocking, deleting, demoting or changing a password
+// takes effect immediately instead of when the token expires.
+async function resolveUser(token) {
+  if (!token || typeof token !== 'string') return null;
 
+  let decoded;
   try {
-    // 3. Verify the token
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-    // 4. Add the decoded user payload (id, role) to the request object
-    req.user = decoded.user;
-
-    // 5. Call the next function in the chain (the actual route)
-    next();
-  } catch (err) {
-    res.status(401).json({ message: 'Token is not valid' });
+    decoded = jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'] });
+  } catch {
+    return null;
   }
+
+  const user = await User.findById(decoded.user?.id)
+    .select('name role isRider isBlocked tokenVersion blockedUsers')
+    .lean();
+  if (!user || user.isBlocked || (user.tokenVersion || 0) !== (decoded.v || 0)) return null;
+
+  return {
+    id: user._id.toString(),
+    name: user.name,
+    role: user.role,
+    isRider: user.isRider,
+    blockedUsers: user.blockedUsers || [],
+  };
 }
 
-// --- Optional but Recommended: Role-specific middleware ---
-// This creates a new middleware function that also checks for a specific role.
-const authorize = (roles) => {
-  return (req, res, next) => {
-    // This runs AFTER the 'auth' middleware, so we have req.user
-    if (!roles.includes(req.user.role)) {
-      return res.status(403).json({ message: 'Forbidden: You do not have the required role' });
-    }
-    next();
-  };
-};
+const readToken = (req) =>
+  req.get('x-auth-token') || (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
 
-module.exports = { auth, authorize };
+async function auth(req, res, next) {
+  const user = await resolveUser(readToken(req));
+  if (!user) return res.status(401).json({ message: 'Please log in again.' });
+  req.user = user;
+  next();
+}
+
+const authorize = (roles) => (req, res, next) =>
+  roles.includes(req.user.role)
+    ? next()
+    : res.status(403).json({ message: 'You do not have permission to do that.' });
+
+// Drivers are normal users whose vehicle has been approved by an admin.
+const requireDriver = (req, res, next) =>
+  req.user.role === 'USER' && req.user.isRider
+    ? next()
+    : res.status(403).json({ message: 'Only approved drivers can do that.' });
+
+module.exports = { auth, authorize, requireDriver, resolveUser, signToken };

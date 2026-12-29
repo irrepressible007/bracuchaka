@@ -1,86 +1,64 @@
 // api/routes/profile.js
-
 const express = require('express');
-const router = express.Router();
 const User = require('../models/User');
-const { auth, authorize } = require('../middleware/auth');
+const config = require('../config');
+const { auth } = require('../middleware/auth');
+const { HttpError } = require('../middleware/errors');
+const { validate, text, phone, z } = require('../middleware/validate');
+const imageUpload = require('../middleware/upload');
+const { uploadProfilePhoto } = require('../utils/cloudinary');
 
-// @route   GET /api/profile/me
-// @desc    Get the current logged-in user's profile
-// @access  Private (USER and ADMIN)
-router.get('/me', [auth, authorize(['USER', 'ADMIN'])], async (req, res) => {
-  try {
-    const user = await User.findById(req.user.id).select('-password');
-    if (!user) {
-      return res.status(404).json({ message: 'User not found' });
-    }
-    res.json(user);
-  } catch (err) {
-    console.error('GET_PROFILE_ERROR:', err.message);
-    res.status(500).send('Server Error');
-  }
+const router = express.Router();
+
+const PROFILE = 'name email phone role isRider profilePhotoUrl department year bio averageRating ratingCount';
+
+router.get('/me', auth, async (req, res) => {
+  res.json(await User.findById(req.user.id).select(PROFILE));
 });
 
-// @route   PUT /api/profile/update
-// @desc    Update the current logged-in user's profile
-// @access  Private (USER and ADMIN)
-// @route   PUT /api/profile/update
-// @desc    Update the current logged-in user's profile
-// @access  Private (USER and ADMIN)
-const upload = require('../middleware/upload');
-const cloudinary = require('../utils/cloudinary');
-const fs = require('fs');
+// Sending an empty value clears an optional field; leaving it out keeps it.
+const clearable = (schema) => z.literal('').transform(() => null).or(schema).optional();
 
-router.put('/update', [auth, authorize(['USER', 'ADMIN']), upload.single('profilePhoto')], async (req, res) => {
-  // Get all fields from the request body
-  const { name, department, year, bio, phone } = req.body;
-
-  // Build the profile object with only the fields that were sent
-  const profileFields = {};
-  if (name) profileFields.name = name;
-  if (department) profileFields.department = department;
-  if (year) profileFields.year = year;
-  if (bio) profileFields.bio = bio;
-  if (phone) profileFields.phone = phone;
-
-  try {
-    let user = await User.findById(req.user.id);
-    if (!user) {
-      return res.status(404).json({ message: 'User not found' });
+router.put(
+  '/update',
+  auth,
+  imageUpload('profilePhoto'),
+  validate({
+    body: z.object({
+      name: text('Name', 80, 2).optional(),
+      phone: clearable(phone),
+      department: clearable(text('Department', 60)),
+      year: clearable(z.coerce.number('Year must be a number').int().min(1, 'Year must be between 1 and 10').max(10, 'Year must be between 1 and 10')),
+      bio: clearable(text('Bio', 250)),
+    }),
+  }),
+  async (req, res) => {
+    const $set = {};
+    const $unset = {};
+    for (const [field, value] of Object.entries(req.valid.body)) {
+      if (value === null) $unset[field] = 1;
+      else if (value !== undefined) $set[field] = value;
     }
 
-    // Handle File Upload
     if (req.file) {
+      if (!config.cloudinaryReady) {
+        throw new HttpError(503, 'Photo uploads are not set up on this server yet. Your other changes were not saved.');
+      }
       try {
-        const result = await cloudinary.uploader.upload(req.file.path, {
-          folder: "bracu-chaka/profiles",
-          width: 300,
-          crop: "scale"
-        });
-        profileFields.profilePhotoUrl = result.secure_url;
-
-        // Delete local file
-        fs.unlinkSync(req.file.path);
-      } catch (uploadErr) {
-        console.error("Cloudinary Upload Error:", uploadErr);
-        // Don't fail the whole request, but maybe warn?
-        // return res.status(500).json({ message: 'Image upload failed' });
+        $set.profilePhotoUrl = await uploadProfilePhoto(req.file.buffer);
+      } catch (err) {
+        console.error('PHOTO_UPLOAD_ERROR:', err.message);
+        throw new HttpError(502, 'The photo could not be uploaded. Please try again.');
       }
     }
 
-    // Update the user
-    user = await User.findByIdAndUpdate(
+    const user = await User.findByIdAndUpdate(
       req.user.id,
-      { $set: profileFields },
-      { new: true, runValidators: true }
-    ).select('-password');
-
+      { $set, $unset },
+      { returnDocument: 'after', runValidators: true }
+    ).select(PROFILE);
     res.json({ message: 'Profile updated successfully', user });
-
-  } catch (err) {
-    console.error('UPDATE_PROFILE_ERROR:', err.message);
-    res.status(500).send('Server Error');
   }
-});
+);
 
 module.exports = router;

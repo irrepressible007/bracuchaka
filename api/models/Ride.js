@@ -28,7 +28,7 @@ const RideSchema = new mongoose.Schema({
   availableSeats: {
     type: Number,
     required: true,
-    min: 1,
+    min: 0, // 0 means full. With 1, booking the last seat always failed.
   },
   // This array will hold the IDs of riders who book this ride
   passengers: [{
@@ -46,6 +46,9 @@ const RideSchema = new mongoose.Schema({
     default: 0,
   },
 }, { timestamps: true });
+
+RideSchema.index({ status: 1, departureTime: 1 });
+RideSchema.index({ driver: 1, departureTime: -1 });
 
 // This is the line that makes Ride.find() a function
 module.exports = mongoose.model('Ride', RideSchema);

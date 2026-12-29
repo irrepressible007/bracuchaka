@@ -10,6 +10,12 @@ const verify = async () => {
             process.exit(1);
         }
 
+        // This script creates and deletes test users, so only allow a local database.
+        if (!/^mongodb:\/\/(localhost|127\.0\.0\.1)[:/]/.test(process.env.MONGO_URI)) {
+            console.error('Refusing to run: MONGO_URI is not a local database.');
+            process.exit(1);
+        }
+
         await mongoose.connect(process.env.MONGO_URI);
         console.log('Connected to DB');
 

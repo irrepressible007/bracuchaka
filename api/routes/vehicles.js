@@ -1,83 +1,53 @@
 // api/routes/vehicles.js
-
 const express = require('express');
-const router = express.Router();
 const Vehicle = require('../models/Vehicle');
-const User = require('../models/User');
-const { auth } = require('../middleware/auth');
+const { auth, authorize } = require('../middleware/auth');
+const { HttpError } = require('../middleware/errors');
+const { validate, text, z } = require('../middleware/validate');
 
-// @route   POST /api/vehicles/register
-// @desc    Register a new vehicle (Updated Logic)
-// @access  Private
+const router = express.Router();
 
-router.post('/register', auth, async (req, res) => {
-  const {
-    bikeName,
-    bikeModel,
-    modelYear,
-    color,
-    registrationNumber,
-    licenseNumber
-  } = req.body;
-
-  // Basic validation
-  if (!bikeName || !bikeModel || !modelYear || !color || !registrationNumber || !licenseNumber) {
-    return res.status(400).json({ message: 'Please fill in all fields.' });
-  }
-
-  try {
-    // Check if user already has a vehicle pending or approved
-    let vehicle = await Vehicle.findOne({ owner: req.user.id });
-    if (vehicle) {
-      return res.status(400).json({ message: 'You already have a vehicle registered or pending.' });
-    }
-
-    // Check if registration number is already taken
-    vehicle = await Vehicle.findOne({ registrationNumber });
-    if (vehicle) {
-      return res.status(400).json({ message: 'This registration number is already registered.' });
-    }
-
-    // Check if license number is already taken
-    vehicle = await Vehicle.findOne({ licenseNumber });
-    if (vehicle) {
-      return res.status(400).json({ message: 'This license number is already registered.' });
-    }
-
-    // --- New Logic ---
-    // (Future) We would search our `BikeModels` collection here.
-    // For now, we'll just save the data and use a default image.
-    const systemImageUrl = findBikeImage(bikeName, bikeModel, modelYear, color);
-
-    // Create and save new vehicle
-    vehicle = new Vehicle({
-      owner: req.user.id,
-      bikeName,
-      bikeModel,
-      modelYear,
-      color,
-      registrationNumber,
-      licenseNumber,
-      systemImageUrl, // Save the matched image URL
-    });
-
-    await vehicle.save();
-
-    res.status(201).json({ message: 'Vehicle submitted for approval.', vehicle });
-
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).send('Server Error');
-  }
+// @route   GET /api/vehicles/mine
+// @desc    My vehicle and its approval state (null if I have not applied)
+router.get('/mine', auth, async (req, res) => {
+  res.json(await Vehicle.findOne({ owner: req.user.id }));
 });
 
-// --- Helper Function (Mockup) ---
-// We will build this out later, possibly by querying a new 'BikeModels' collection.
-function findBikeImage(name, model, year, color) {
-  console.log(`Searching for image: ${name} ${model} ${year} ${color}`);
-  // In a real app, this would query a database.
-  // For now, it just returns a default placeholder.
-  return '/images/default-bike-placeholder.png';
-}
+const plate = (label) => text(label, 40, 3).transform((v) => v.toUpperCase().replace(/\s+/g, ' '));
+const maxYear = () => new Date().getFullYear() + 1;
+
+// @route   POST /api/vehicles/register
+// @desc    Apply to become a driver
+router.post(
+  '/register',
+  auth,
+  authorize(['USER']),
+  validate({
+    body: z.object({
+      bikeName: text('Bike name', 60),
+      bikeModel: text('Bike model', 60),
+      modelYear: z.coerce.number('Model year must be a number').int('Model year must be a whole number')
+        .min(1980, 'Please enter a valid model year')
+        .refine((y) => y <= maxYear(), 'Please enter a valid model year'),
+      color: text('Color', 30),
+      registrationNumber: plate('Registration number'),
+      licenseNumber: plate('License number'),
+    }),
+  }),
+  async (req, res) => {
+    const { registrationNumber, licenseNumber } = req.valid.body;
+    if (await Vehicle.exists({ owner: req.user.id })) {
+      throw new HttpError(400, 'You already have a vehicle registered or pending.');
+    }
+    if (await Vehicle.exists({ registrationNumber })) {
+      throw new HttpError(400, 'This registration number is already registered.');
+    }
+    if (await Vehicle.exists({ licenseNumber })) {
+      throw new HttpError(400, 'This license number is already registered.');
+    }
+    const vehicle = await Vehicle.create({ ...req.valid.body, owner: req.user.id });
+    res.status(201).json({ message: 'Vehicle submitted for approval.', vehicle });
+  }
+);
 
 module.exports = router;

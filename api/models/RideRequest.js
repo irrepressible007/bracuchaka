@@ -44,8 +44,30 @@ const RideRequestSchema = new Schema({
     type: Boolean,
     default: false
   },
+  // Only ever shown to the passenger, who reads it out to the driver.
   verificationPin: {
     type: String,
+    default: null,
+    select: false
+  },
+  pinAttempts: {
+    type: Number,
+    default: 0,
+    select: false
+  },
+  pinLockedUntil: {
+    type: Date,
+    default: null,
+    select: false
+  },
+  // Drivers who declined. The request stays open for everyone else.
+  declinedBy: {
+    type: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    select: false
+  },
+  // When the first side confirmed the end of the ride (see AUTO_COMPLETE_MS).
+  firstConfirmedAt: {
+    type: Date,
     default: null
   },
   passengerReached: {
@@ -53,5 +75,9 @@ const RideRequestSchema = new Schema({
     default: false
   }
 }, { timestamps: true });
+
+RideRequestSchema.index({ status: 1, createdAt: -1 });
+RideRequestSchema.index({ requester: 1, createdAt: -1 });
+RideRequestSchema.index({ driver: 1, status: 1 });
 
 module.exports = mongoose.model('RideRequest', RideRequestSchema);

@@ -1,90 +1,59 @@
+// api/routes/support.js
 const express = require('express');
-const router = express.Router();
-const { auth } = require('../middleware/auth');
 const Complaint = require('../models/Complaint');
+const User = require('../models/User');
+const { auth } = require('../middleware/auth');
+const { HttpError } = require('../middleware/errors');
+const { validate, text, objectId, z } = require('../middleware/validate');
+const limits = require('../middleware/rateLimit');
 
-// @route   POST api/support
+const router = express.Router();
+
+// @route   POST /api/support
 // @desc    Submit a support ticket or report a user
-// @access  Private
-router.post('/', auth, async (req, res) => {
-    const { description, reportedUserId, rideId } = req.body;
-
-    if (!description) {
-        return res.status(400).json({ message: 'Description is required' });
+router.post(
+  '/',
+  auth,
+  limits.support,
+  validate({
+    body: z.object({
+      description: text('Description', 2000),
+      reportedUserId: objectId.optional(),
+      rideId: objectId.optional(),
+    }),
+  }),
+  async (req, res) => {
+    const { description, reportedUserId, rideId } = req.valid.body;
+    if (reportedUserId && !(await User.exists({ _id: reportedUserId }))) {
+      throw new HttpError(404, 'That user no longer exists.');
     }
+    const ticket = await Complaint.create({
+      submittedBy: req.user.id,
+      description,
+      reportedUser: reportedUserId,
+      ride: rideId,
+    });
+    res.status(201).json(ticket);
+  }
+);
 
-    try {
-        const newTicket = new Complaint({
-            submittedBy: req.user.id,
-            description: description,
-            status: 'pending',
-        });
-
-        if (reportedUserId) newTicket.reportedUser = reportedUserId;
-        if (rideId) newTicket.ride = rideId;
-
-        const ticket = await newTicket.save();
-
-        res.json(ticket);
-    } catch (err) {
-        console.error(err.message);
-        res.status(500).send('Server Error');
-    }
+// @route   GET /api/support/blocked
+// @desc    The users I have blocked
+router.get('/blocked', auth, async (req, res) => {
+  res.json(await User.find({ _id: { $in: req.user.blockedUsers } }).select('name').lean());
 });
 
-// @route   POST api/support/block
-// @desc    Block a user
-// @access  Private
-router.post('/block', auth, async (req, res) => {
-    const { userIdToBlock } = req.body;
-
-    if (!userIdToBlock) {
-        return res.status(400).json({ message: 'User ID to block is required' });
-    }
-
-    if (userIdToBlock === req.user.id) {
-        return res.status(400).json({ message: 'You cannot block yourself' });
-    }
-
-    try {
-        const user = await require('../models/User').findById(req.user.id);
-
-        if (!user.blockedUsers.includes(userIdToBlock)) {
-            user.blockedUsers.push(userIdToBlock);
-            await user.save();
-        }
-
-        res.json({ message: 'User blocked successfully', blockedUsers: user.blockedUsers });
-    } catch (err) {
-        console.error(err.message);
-        res.status(500).send('Server Error');
-    }
+router.post('/block', auth, validate({ body: z.object({ userIdToBlock: objectId }) }), async (req, res) => {
+  const { userIdToBlock } = req.valid.body;
+  if (userIdToBlock === req.user.id) throw new HttpError(400, 'You cannot block yourself');
+  if (!(await User.exists({ _id: userIdToBlock }))) throw new HttpError(404, 'User not found');
+  await User.updateOne({ _id: req.user.id }, { $addToSet: { blockedUsers: userIdToBlock } });
+  res.json({ message: 'User blocked successfully' });
 });
 
-// @route   POST api/support/unblock
-// @desc    Unblock a user
-// @access  Private
-router.post('/unblock', auth, async (req, res) => {
-    const { userIdToUnblock } = req.body;
-
-    if (!userIdToUnblock) {
-        return res.status(400).json({ message: 'User ID to unblock is required' });
-    }
-
-    try {
-        const user = await require('../models/User').findById(req.user.id);
-
-        user.blockedUsers = user.blockedUsers.filter(
-            (id) => id.toString() !== userIdToUnblock
-        );
-
-        await user.save();
-
-        res.json({ message: 'User unblocked successfully', blockedUsers: user.blockedUsers });
-    } catch (err) {
-        console.error(err.message);
-        res.status(500).send('Server Error');
-    }
+router.post('/unblock', auth, validate({ body: z.object({ userIdToUnblock: objectId }) }), async (req, res) => {
+  await User.updateOne({ _id: req.user.id }, { $pull: { blockedUsers: req.valid.body.userIdToUnblock } });
+  res.json({ message: 'User unblocked successfully' });
 });
 
 module.exports = router;

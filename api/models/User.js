@@ -17,6 +17,7 @@ const UserSchema = new mongoose.Schema({
   password: {
     type: String,
     required: [true, 'Password is required'],
+    select: false, // Never leaves the database unless asked for with '+password'
   },
   // --- NEW: Phone Number ---
   phone: {
@@ -37,11 +38,17 @@ const UserSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  // Raised when the password changes, which signs out every older session.
+  tokenVersion: {
+    type: Number,
+    default: 0,
+    select: false,
+  },
 
   // --- NEW PROFILE FIELDS ---
   profilePhotoUrl: {
     type: String,
-    default: '/default-avatar.png'
+    default: '/2.png'
   },
   department: {
     type: String,

@@ -39,7 +39,7 @@ const VehicleSchema = new mongoose.Schema({
   // We will find a matching image and store its URL here
   systemImageUrl: { 
     type: String,
-    default: '/images/default-bike.png', // A default placeholder
+    default: '/land.png', // A default placeholder (client/public/land.png)
   },
   
   // --- Old field we are removing ---

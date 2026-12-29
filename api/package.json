@@ -1,29 +1,40 @@
 {
   "name": "api",
   "version": "1.0.0",
-  "description": "",
+  "description": "BRACU Chaka API",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
     "start": "node index.js",
-    "dev": "nodemon index.js"
+    "dev": "nodemon index.js",
+    "test": "node --test --test-timeout=60000 \"test/*.test.js\"",
+    "admin:create": "node scripts/create_first_admin.js",
+    "admin:reset": "node scripts/reset_admin_password.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "bcryptjs": "^2.4.3",
-    "cloudinary": "^1.41.3",
-    "cors": "^2.8.5",
-    "dotenv": "^16.4.5",
-    "express": "^4.19.2",
-    "jsonwebtoken": "^9.0.2",
-    "mongodb": "^7.0.0",
-    "mongoose": "^8.19.3",
-    "multer": "^2.0.2",
-    "socket.io": "^4.8.3"
+    "bcryptjs": "^3.0.3",
+    "cloudinary": "^2.12.1",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^9.13.7",
+    "multer": "^2.5.0",
+    "socket.io": "^4.8.4",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "nodemon": "^3.1.2"
+    "mongodb-memory-server": "^12.1.0",
+    "nodemon": "^3.1.15",
+    "socket.io-client": "^4.8.4",
+    "supertest": "^7.3.2"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=20.19"
   }
 }

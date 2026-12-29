@@ -3,7 +3,7 @@ require('dotenv').config({ path: './api/.env' });
 
 const connectDB = async () => {
     try {
-        console.log('Testing connection to:', process.env.MONGO_URI);
+        console.log('Testing the MongoDB connection...');
         await mongoose.connect(process.env.MONGO_URI);
         console.log('MongoDB Connected Successfully!');
         process.exit(0);
